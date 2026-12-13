@@ -43,6 +43,11 @@ function mod:hook_safe(target, name, callback)
         self.pickup_hooks[#self.pickup_hooks + 1] = {target = target, callback = callback}
         return
     end
+    if name == "on_enter" then
+        self.knockdown_hook_count = (self.knockdown_hook_count or 0) + 1
+        self.knockdown_callback = callback
+        return
+    end
     assert(name == "hot_join_sync")
     self.safe_hook_count = (self.safe_hook_count or 0) + 1
     self.hot_join_callback = callback
@@ -94,7 +99,7 @@ local localization_args = {
     mag_no_sample = {20, "no active HUD"},
     reserve_sample = {"slot_secondary", "equipped", 7, 50, 14, 15, 2, 10, 5, 40, "disarmed", "no", 0, "AMMO LOW", "emitted"},
     reserve_no_sample = {"n/a", "no active HUD", "none"},
-    toughness_sample = {37.5, 150, 25, "25.0%", 25, 50, "armed", 0, "armed", "no alert yet"},
+    toughness_sample = {37.5, 150, 25, "25.0%", 25, 50, "armed", 0, "armed", "no alert yet", "off"},
     toughness_no_sample = {"no active HUD"},
     ability_no_sample = {"no active HUD"},
     ability_sample = {"combat", "grenade", "none", "no alert yet"},
@@ -134,10 +139,7 @@ local function register_widgets(widgets, depth)
         end
     end
 end
-assert(#data.options.widgets == 8)
--- A player upgrading from 0.5.x still has the removed Peril & Heat values saved.
-settings.live_peril, settings.peril_threshold, settings.live_overheat = true, 85, true
-settings.heat_threshold, settings.heat_diagnostics = 85, true
+assert(#data.options.widgets == 9)
 register_widgets(data.options.widgets, 0)
 local existing_ids = {
     "crosshair", "dot_color", "dot_size", "dot_opacity", "live_task", "live_low_mag", "mag_threshold",
@@ -151,15 +153,18 @@ for _, key in ipairs(existing_ids) do
 end
 assert(settings.live_toughness and not settings.live_broken
     and settings.toughness_threshold == 25 and settings.toughness_recovery == 50)
-assert(options.live_broken.sub_widgets == nil and #options.live_toughness.sub_widgets == 2)
+assert(options.live_broken.sub_widgets == nil and #options.live_toughness.sub_widgets == 1)
+assert(options.group_toughness.sub_widgets[1] == options.toughness_threshold)
+assert(options.group_toughness.sub_widgets[4] == options.live_toughness_recovered and settings.live_toughness_recovered == false)
+assert(options.group_dodge.sub_widgets[1] == options.live_dodge and settings.live_dodge == false)
 -- New 0.3.1 controls nest in their existing groups and default sensibly.
 assert(settings.mag_min_rounds == 1 and not settings.toughness_diagnostics)
 assert(options.live_low_mag.sub_widgets[2].setting_id == "mag_min_rounds")
 assert(options.group_testing.sub_widgets[4].setting_id == "toughness_diagnostics")
 -- 0.6.0: Peril & Heat is gone; Abilities & Blitz sits before Testing & Diagnostics.
-assert(data.options.widgets[6].setting_id == "group_abilities" and data.options.widgets[8].setting_id == "group_testing")
+assert(data.options.widgets[7].setting_id == "group_abilities" and data.options.widgets[9].setting_id == "group_testing")
 -- 0.7.0: a small Stimm group between Abilities & Blitz and Testing, with one toggle and its threshold.
-assert(data.options.widgets[7].setting_id == "group_stimm" and #options.group_stimm.sub_widgets == 1)
+assert(data.options.widgets[8].setting_id == "group_stimm" and #options.group_stimm.sub_widgets == 1)
 assert(settings.live_stimm == true and settings.stimm_threshold == 3)
 -- 0.8.0: one display-mode dropdown under Appearance, Icon + text by default.
 assert(options.group_appearance.sub_widgets[5].setting_id == "alert_display" and settings.alert_display == "icon_text")
@@ -181,14 +186,29 @@ assert(options.group_appearance.sub_widgets[4].setting_id == "category_colors" a
 assert(settings.live_ability and settings.live_blitz and settings.live_dog and settings.ability_alert_duration == 2
     and not settings.ability_diagnostics)
 assert(#options.group_abilities.sub_widgets == 4 and options.group_testing.sub_widgets[5].setting_id == "ability_diagnostics")
--- Model the DMF upgrade rule that initializes only unset saved settings.
+-- A 1.0.0 upgrade has saved options, but no keys for the two new alerts.
 local saved_color = {255, 230, 90, 255}
 settings.dot_color, settings.crosshair = saved_color, false
+settings.toughness_threshold = 30
+settings.live_toughness_recovered, settings.live_dodge = nil, nil
+-- Settings removed before 1.0.0 can also still be present after an older upgrade.
+settings.live_peril, settings.peril_threshold, settings.live_overheat = true, 85, true
+settings.heat_threshold, settings.heat_diagnostics = 85, true
 options = {}
 register_widgets(data.options.widgets, 0)
-assert(settings.dot_color == saved_color and settings.crosshair == false)
-settings.crosshair = true
-print("PASS: eight native groups incl. Stimm, removed Peril & Heat, category colours, existing setting IDs, new defaults and saved settings")
+assert(settings.dot_color == saved_color and settings.crosshair == false and settings.toughness_threshold == 30)
+assert(settings.live_toughness_recovered == false and settings.live_dodge == false)
+
+-- The existing keys preserve both enabled and disabled choices from development builds.
+for _, dodge_enabled in ipairs({true, false}) do
+    settings.live_dodge, settings.live_toughness_recovered = dodge_enabled, not dodge_enabled
+    options = {}
+    register_widgets(data.options.widgets, 0)
+    assert(settings.live_dodge == dodge_enabled and settings.live_toughness_recovered == not dodge_enabled)
+end
+settings.live_toughness_recovered, settings.live_dodge = false, false
+settings.crosshair, settings.toughness_threshold = true, 25
+print("PASS: nine native groups, optional alerts off on fresh installs and 1.0.0 upgrades, and saved settings preserved")
 assert(settings.crosshair and settings.preview)
 assert(settings.dot_size == 6 and settings.dot_opacity == 100)
 assert(settings.alert_size == 23 and settings.task_size == 26 and settings.alert_offset == 60 and settings.alert_duration == 2)
@@ -571,7 +591,7 @@ end
 
 -- Rendering check for every drawn alert, in whichever display mode is set.
 local icon_prefixes = {{"TASK", "live_task"}, {"RELOAD", "live_low_mag"}, {"AMMO LOW", "live_low_ammo"},
-    {"TOUGHNESS", "live_toughness"}, {"BROKEN", "live_broken"}, {"ABILITY READY", "live_ability"},
+    {"FULL", "live_toughness_recovered"}, {"TOUGHNESS", "live_toughness"}, {"BROKEN", "live_broken"}, {"ABILITY READY", "live_ability"},
     {"GRENADE +", "live_blitz"}, {"BLITZ +", "live_blitz"}, {"DOG READY", "live_dog"}, {"STIM ", "live_stimm"}}
 function mod.icon_key_for(message)
     for _, entry in ipairs(icon_prefixes) do
@@ -602,7 +622,8 @@ function mod.check_icons(hud, message, render_scale)
         assert(rendered["outline_" .. i] == rendered.label)
     end
     for _, icon_id in ipairs(icon_ids) do
-        assert((rendered[icon_id] == true) == (texture ~= nil), icon_id .. " drawn only with a texture")
+        local expected = texture ~= nil and (icon_id == "icon" or key ~= "live_toughness_recovered")
+        assert((rendered[icon_id] == true) == expected, message .. " " .. icon_id .. " visibility")
     end
     if not texture then
         assert(label.offset[1] == 0 and style.outline_1.offset[1] == -2 and style.outline_2.offset[1] == 2,
@@ -1038,14 +1059,14 @@ function mod:test_ammo_timelines(device, map, ammo_components, slot, template)
     toughness.remaining = 0
     frame(0.4, "TOUGHNESS") -- Healthy straight to zero with BROKEN off.
     toughness.remaining = 100
-    frame(3.0)
+    frame(3.0, "FULL")
     disabled.is_disabled = true
     toughness.remaining = 10
     frame(3.2) -- Netted: nothing drawn, but the baseline is kept.
     disabled.is_disabled = false
     frame(3.4, "TOUGHNESS") -- Reported on release instead of silently re-baselined.
     toughness.remaining = 100
-    frame(6.0)
+    frame(6.0, "FULL")
     device.interrupted = true
     frame(6.2, "TASK")
     toughness.remaining = 10
@@ -1293,7 +1314,7 @@ function mod:test_stimm_timeline(device, map, ammo_components, slot, template)
     assert(hud._live.expires_at == 65 and hud._live.opacity < 1) -- Fades out with the effect, not after it.
     frame(65.1)
     toughness.remaining = 100
-    frame(65.3)
+    frame(65.3, "FULL")
 
     -- STIM interrupts a protected RELOAD at once.
     inject(70, "broker")
@@ -2053,12 +2074,12 @@ end
 
 function mod:set_setting(key, value) settings[key] = value end
 
--- Approved artwork: nine alerts, each with a 64 px and a 128 px RGBA PNG at the
+-- Artwork: ten icons, each with a 64 px and a 128 px RGBA PNG at the
 -- path Simple Assets is given (mods/DarktideCrosshairAlerts/...).
 do
     local Icons = dofile("DarktideCrosshairAlerts/scripts/mods/DarktideCrosshairAlerts/icon_textures.lua")
     local expected = {live_task = "objective", live_low_mag = "magazine", live_low_ammo = "low-ammunition",
-        live_toughness = "shield", live_broken = "broken-shield", live_ability = "ability-ready",
+        live_toughness = "shield", live_toughness_recovered = "shield-filled", live_broken = "broken-shield", live_ability = "ability-ready",
         live_blitz = "grenade", live_dog = "dog-command", live_stimm = "stimulant"}
     local count = 0
     for key, file in pairs(Icons.files) do
@@ -2072,8 +2093,8 @@ do
                 and header.colour_type == 6, path .. " is a transparent RGBA PNG at its size")
         end
     end
-    assert(count == 9 and #Icons.sizes == 2)
-    print("PASS: icon asset mapping: nine approved icons, 64 and 128 px RGBA PNGs at the expected mod paths")
+    assert(count == 10 and #Icons.sizes == 2)
+    print("PASS: icon asset mapping: ten icons, 64 and 128 px RGBA PNGs at the expected mod paths")
 end
 
 
@@ -2099,14 +2120,19 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
     end
     local alerts = {
         {"live_task", "TASK"}, {"live_low_mag", "RELOAD"}, {"live_low_ammo", "AMMO LOW"},
-        {"live_toughness", "TOUGHNESS"}, {"live_broken", "BROKEN"}, {"live_ability", "ABILITY READY"},
+        {"live_toughness_recovered", "FULL"}, {"live_dodge", "DODGE"}, {"live_toughness", "TOUGHNESS"},
+        {"live_broken", "BROKEN"}, {"live_ability", "ABILITY READY"},
         {"live_blitz", "GRENADE +1"}, {"live_blitz", "BLITZ +2"}, {"live_dog", "DOG READY"}, {"live_stimm", "STIM 3s"},
     }
+    local file_count = 20
     local palette = {live_task = "240,110,160", live_low_mag = "255,200,61", live_low_ammo = "255,77,77",
-        live_toughness = "77,210,255", live_broken = "255,77,77", live_ability = "255,214,40",
+        live_toughness = "77,210,255", live_toughness_recovered = "106,156,255", live_dodge = "255,147,66",
+        live_broken = "255,77,77", live_ability = "255,214,40",
         live_blitz = "215,215,215", live_dog = "200,168,255", live_stimm = "170,255,80"}
     settings.alert_color = {255, 240, 110, 160}
     settings.preview, settings.live_broken = true, true -- BROKEN is off by default.
+    local saved_recovery = settings.live_toughness_recovered
+    settings.live_toughness_recovered = true
     local function show(hud, key, message, t, ui_renderer)
         -- Ammo alerts belong to the equipped weapon, as when they are raised live.
         hud._live = {key = key, message = message, slot = "slot_secondary", template = template, started_at = t}
@@ -2144,7 +2170,7 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
     self.set_external_mod("SimpleAssets", simple_assets)
     settings.alert_display = "icon"
     local hud = new_hud()
-    assert(icons.state.status == "loading" and simple_assets.files == 18)
+    assert(icons.state.status == "loading" and simple_assets.files == file_count)
     for _, path in ipairs(simple_assets.paths) do
         assert(path:find("^mods/DarktideCrosshairAlerts/assets/icons/") and path:find("%.png$"))
     end
@@ -2152,9 +2178,9 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
     assert(widget.content.icon_texture == nil and hud.rendered.label)
     hud:destroy()
     new_hud():destroy() -- Mission transition while loading: no second request.
-    assert(simple_assets.files == 18)
+    assert(simple_assets.files == file_count)
     simple_assets.settle()
-    assert(icons.state.status == "ready" and icons.state.loaded == 18 and #icons.state.missing == 0)
+    assert(icons.state.status == "ready" and icons.state.loaded == file_count and #icons.state.missing == 0)
 
     -- Loaded: every category in every mode, then reuse across HUDs and frames.
     all_modes("ready")
@@ -2166,8 +2192,8 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
         end
         hud:destroy()
     end
-    assert(simple_assets.files == 18 and icons.texture("live_low_mag", 28) == first)
-    assert(self.request_icons() == "ready" and simple_assets.files == 18)
+    assert(simple_assets.files == file_count and icons.texture("live_low_mag", 28) == first)
+    assert(self.request_icons() == "ready" and simple_assets.files == file_count)
 
     -- Scaling: the icon follows the pop size and picks the 128 px export when drawn above 64 pixels.
     settings.alert_display = "icon"
@@ -2182,6 +2208,8 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
     package.loaded["scripts/managers/ui/ui_renderer"] = {text_size = function() return 90 end}
     widget = show(hud, "live_stimm", "STIM 3s", 4, {scale = 2}) -- 4K-like render scale.
     assert(widget.style.icon.material_values.texture_map.path:find("/128/stimulant.png", 1, true))
+    widget = show(hud, "live_toughness_recovered", "FULL", 6, {scale = 2})
+    assert(widget.style.icon.material_values.texture_map.path:find("/128/shield-filled.png", 1, true))
     package.loaded["scripts/managers/ui/ui_renderer"] = nil
     hud:destroy()
 
@@ -2261,17 +2289,18 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
         assert(icons.state.status == "failed" and icons.state.reason, failure)
         hud = new_hud()
         show(hud, "live_task", "TASK", 0)
-        assert(hud.rendered.label and not hud.rendered.icon and simple_assets.files == 18, failure)
+        assert(hud.rendered.label and not hud.rendered.icon and simple_assets.files == file_count, failure)
         hud:destroy()
     end
-    assert(simple_assets.files == 18) -- A failed load is not retried every HUD.
+    assert(simple_assets.files == file_count) -- A failed load is not retried every HUD.
     self.set_external_mod("SimpleAssets", {}) -- Present but without the API: unavailable.
     icons = self.reset_icons({})
     assert(self.request_icons() == "unavailable")
 
     self.reset_icons(self.new_simple_assets(), true) -- Leave icons loaded for later timelines.
     settings.alert_color, settings.preview, settings.alert_display, settings.live_broken = nil, false, "icon_text", false
-    print("PASS: approved icons: dependency missing, late, loading, failing and partial; one load reused across HUDs and frames; every category in all three modes; tint, outline, scaling, 128 px at high resolution, centring and measured layout")
+    settings.live_toughness_recovered = saved_recovery
+    print("PASS: alert display modes, solid recovery shield, text fallback, icon tint, outline, scaling, centring and measured layout")
 end
 
 -- Model of vanilla UrlLoaderManager (scripts/managers/url_loader/url_loader_manager.lua),
@@ -2414,12 +2443,15 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         player_extensions = function() return {unit = unit, unit_data = data} end,
     }
     settings.preview, settings.live_broken = true, true
+    local saved_recovery = settings.live_toughness_recovered
+    settings.live_toughness_recovered = true
     local saved_managers = Managers
     local alerts = {
         {"live_task", "TASK"}, {"live_low_mag", "RELOAD"}, {"live_low_ammo", "AMMO LOW"},
-        {"live_toughness", "TOUGHNESS"}, {"live_broken", "BROKEN"}, {"live_ability", "ABILITY READY"},
+        {"live_toughness", "TOUGHNESS"}, {"live_toughness_recovered", "FULL"}, {"live_broken", "BROKEN"}, {"live_ability", "ABILITY READY"},
         {"live_blitz", "GRENADE +1"}, {"live_dog", "DOG READY"}, {"live_stimm", "STIM 3s"},
     }
+    local file_count = #alerts * 2
     local loader, simple_assets, icons, hud
     local function new_hud(t)
         local created = setmetatable({}, {__index = dofile(self.hud.filename .. ".lua")})
@@ -2479,7 +2511,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         Managers = saved_managers
     end
 
-    scenario("all nine icons load once and draw in every mode", function()
+    scenario("all icons load once and draw in every mode", function()
         load_mod(true)
         hud = new_hud()
         assert(show("live_dog", "DOG READY", 0) == nil, "text while loading")
@@ -2490,7 +2522,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
             end
         end)
         refs_each(1, "loaded")
-        assert(simple_assets.files == 18)
+        assert(simple_assets.files == file_count)
         hud:destroy()
     end)
 
@@ -2505,18 +2537,18 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         assert(loader:held(url("live_dog")) == 0, "failed reference given back before the retry")
         local first = icons.texture("live_task", 28)
         frames(1, 5)
-        assert(simple_assets.files == 18, "no retry before the delay")
+        assert(simple_assets.files == file_count, "no retry before the delay")
         frames(6, 6)
-        assert(simple_assets.files == 20 and simple_assets.requested[icons.path(64, "live_dog")] == 2, "one retry of the two failed files")
+        assert(simple_assets.files == file_count + 2 and simple_assets.requested[icons.path(64, "live_dog")] == 2, "one retry of the two failed files")
         frames(7, 8)
-        assert(simple_assets.files == 20, "no retry while loading")
+        assert(simple_assets.files == file_count + 2, "no retry while loading")
         loader:complete()
         assert(loader.requests[url("live_dog")] == 2, "vanilla's cached failure cleared, so the retry reached the backend")
         assert(show("live_dog", "DOG READY", 9) ~= nil, "dog icon after the retry")
         assert(icons.texture("live_task", 28) == first and loader.requests[url("live_task")] == 1, "loaded icons kept")
         refs_each(1, "after retry")
         frames(10, 200)
-        assert(simple_assets.files == 20, "nothing left to retry")
+        assert(simple_assets.files == file_count + 2, "nothing left to retry")
         hud:destroy()
     end)
 
@@ -2529,7 +2561,8 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
             hud:draw(0, t)
             loader:complete()
         end
-        assert(simple_assets.requested[icons.path(64, "live_dog")] == 3 and simple_assets.files == 22, "three attempts in all, got " .. simple_assets.files)
+        assert(simple_assets.requested[icons.path(64, "live_dog")] == 3 and simple_assets.files == file_count + 4,
+            "three attempts in all, got " .. simple_assets.files)
         assert(loader:held(url("live_dog")) == 0 and loader:held(url("live_dog", 128)) == 0)
         each_mode(function(mode)
             assert(show("live_dog", "DOG READY", 401) == nil and hud.rendered.label, "DOG READY as text in " .. mode)
@@ -2545,7 +2578,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
             hud:draw(0, t)
             loader:complete()
         end
-        assert(simple_assets.files == 54 and icons.state.status == "failed")
+        assert(simple_assets.files == file_count * 3 and icons.state.status == "failed")
         each_mode(function()
             for i, alert in ipairs(alerts) do assert(show(alert[1], alert[2], 400 + i) == nil and hud.rendered.label) end
         end)
@@ -2565,11 +2598,11 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         assert(icons.texture("live_stimm", 28).path:find("/128/", 1, true))
         local kept = icons.texture("live_low_mag", 28)
         frames(1, 6)
-        assert(simple_assets.files == 21)
+        assert(simple_assets.files == file_count + 3)
         loader:complete()
         frames(7, 7) -- Starts the second delay for the stimm file.
         frames(37, 37)
-        assert(simple_assets.files == 22 and simple_assets.requested[icons.path(64, "live_stimm")] == 3)
+        assert(simple_assets.files == file_count + 4 and simple_assets.requested[icons.path(64, "live_stimm")] == 3)
         loader:complete()
         for i, alert in ipairs(alerts) do assert(show(alert[1], alert[2], 40 + i) ~= nil, alert[2]) end
         for _, key in ipairs({"live_stimm", "live_ability", "live_task"}) do
@@ -2590,7 +2623,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
             assert(show("live_blitz", "GRENADE +1", mission) == first)
             hud:destroy()
         end
-        assert(simple_assets.files == 18 and not first.released)
+        assert(simple_assets.files == file_count and not first.released)
         refs_each(1, "five HUDs")
     end)
 
@@ -2626,21 +2659,21 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         loader:complete()
         refs_each(0, "late completion")
         for _, texture in ipairs(loader.textures) do assert(texture.released) end
-        assert(icons.texture("live_dog", 28) == nil and icons.request(simple_assets) and simple_assets.files == 18)
+        assert(icons.texture("live_dog", 28) == nil and icons.request(simple_assets) and simple_assets.files == file_count)
         -- A retry waiting or in flight at unload stops there.
         load_mod(true)
         loader.fail[url("live_dog")] = 1
         hud = new_hud()
         loader:complete()
         frames(1, 6)
-        assert(simple_assets.files == 19)
+        assert(simple_assets.files == file_count + 1)
         hud:destroy()
         self.on_unload(false)
         loader:complete()
         refs_each(0, "retry after unload")
         hud = new_hud()
         frames(7, 300)
-        assert(simple_assets.files == 19 and show("live_dog", "DOG READY", 301) == nil and hud.rendered.label)
+        assert(simple_assets.files == file_count + 1 and show("live_dog", "DOG READY", 301) == nil and hud.rendered.label)
         hud:destroy()
         -- Game exit after the loader is gone: nothing raises.
         load_mod(true)
@@ -2662,7 +2695,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         end
         frames(1, 6)
         loader:complete()
-        assert(icons.texture("live_dog", 28).path:find("/64/", 1, true) and simple_assets.files == 19)
+        assert(icons.texture("live_dog", 28).path:find("/64/", 1, true) and simple_assets.files == file_count + 1)
         refs_each(1, "raise retried")
         hud:destroy()
         self.on_unload(false)
@@ -2677,7 +2710,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         for i, alert in ipairs(alerts) do assert(show(alert[1], alert[2], i / 10) ~= nil, alert[2] .. " beside a stalled file") end
         assert(icons.texture("live_task", 28).path:find("/128/", 1, true))
         frames(1, 6) -- The dog retry is not held up by the stalled TASK file.
-        assert(simple_assets.files == 19)
+        assert(simple_assets.files == file_count + 1)
         loader:complete()
         assert(icons.texture("live_dog", 28).path:find("/64/", 1, true))
         hud:destroy()
@@ -2714,11 +2747,74 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         refs_each(0, "final")
     end)
 
+    -- Game exit (Main.shutdown): the mod loader reports StateGame's exit, then
+    -- Managers:destroy() deletes the URL loader (vanilla's destroy unloads no
+    -- texture), and only then does DMF run on_unload(true).
+    scenario("game exit gives every reference back before the loader is deleted", function()
+        load_mod(true)
+        loader.hold[url("live_dog", 128)] = true -- Still in flight at exit.
+        hud = new_hud()
+        loader:complete()
+        local drawn = show("live_toughness", "TOUGHNESS", 1)
+        for _, name in ipairs({"StateMainMenu", "StateLoading", "StateGameplay", "StateExitToMainMenu"}) do
+            self.on_game_state_changed("exit", name)
+        end
+        self.on_game_state_changed("enter", "StateGame")
+        assert(icons.texture("live_toughness", 28) == drawn and not drawn.released, "inner state changes keep the icons")
+        self.on_game_state_changed("exit", "StateGame")
+        for _, u in ipairs(all_urls()) do
+            assert(loader:held(u) == (u == url("live_dog", 128) and 1 or 0), u .. " after StateGame exit")
+        end
+        assert(#loader.textures == file_count - 1)
+        for _, texture in ipairs(loader.textures) do assert(texture.released, "still loaded at exit: " .. texture.url) end
+        -- Until StateGame tears it down, the HUD draws text and acquires nothing.
+        each_mode(function(mode)
+            assert(show("live_toughness", "TOUGHNESS", 2) == nil and hud.rendered.label, "TOUGHNESS as text in " .. mode)
+        end)
+        frames(3, 300)
+        hud:destroy()
+        new_hud():destroy()
+        assert(self.request_icons() == "released" and simple_assets.files == file_count, "no request after release")
+        loader.hold = {}
+        loader:complete() -- The file in flight settles late: given back, never stored.
+        refs_each(0, "late file at exit")
+        assert(icons.texture("live_dog", 200) == nil)
+        local exited_loader = loader
+        Managers = saved_managers
+        self.on_unload(true)
+        self.on_game_state_changed("exit", "StateGame") -- Repeated: nothing left to give back.
+        assert(exited_loader.bad_unloads == 0 and icons.owed[exited_loader] == nil, "no double release, nothing owed")
+        for _, texture in ipairs(exited_loader.textures) do assert(texture.released, "leaked " .. texture.url) end
+    end)
+
+    scenario("game exit without Simple Assets releases nothing and loads nothing", function()
+        loader = self.new_url_loader()
+        Managers = setmetatable({url_loader = loader}, {__index = saved_managers})
+        icons = self.reset_icons(nil)
+        self.on_all_mods_loaded()
+        assert(icons.state.status == "unavailable")
+        hud = new_hud()
+        self.on_game_state_changed("exit", "StateGame")
+        assert(icons.state.status == "released")
+        simple_assets = self.new_loader_simple_assets()
+        self.set_external_mod("SimpleAssets", simple_assets) -- Appearing during shutdown changes nothing.
+        each_mode(function(mode)
+            assert(show("live_dog", "DOG READY", 1) == nil and hud.rendered.label, "DOG READY as text in " .. mode)
+        end)
+        hud:destroy()
+        new_hud():destroy()
+        assert(self.request_icons() == "released" and simple_assets.files == 0)
+        Managers = saved_managers
+        self.on_unload(true)
+        assert(loader.bad_unloads == 0 and next(loader.refs) == nil and #loader.textures == 0)
+    end)
+
     Managers = saved_managers
     self.reset_icons(self.new_simple_assets(), true)
     settings.preview, settings.live_broken, settings.alert_display = false, false, "icon_text"
+    settings.live_toughness_recovered = saved_recovery
     assert(#failures == 0, "\n  " .. table.concat(failures, "\n  "))
-    print("PASS: 0.9.5 texture lifecycle: nine icons in all modes, bounded retry past vanilla's cached failure, permanent and partial failure as text, HUD recreation, developer reloads, late completion, no leaked loader references; 0.9.6: a raising or stalled file costs only itself, references owed at unload returned by the next load")
+    print("PASS: texture lifecycle: ten icons, bounded retries, text fallback, HUD recreation, reloads, late completion, loader references and game exit")
 end
 
 function mod:test_style_timeline(device, map, ammo_components, slot, template)
@@ -2801,15 +2897,15 @@ function mod:test_style_timeline(device, map, ammo_components, slot, template)
     frame(14.0, "TOUGHNESS", "77,210,255")
     frame(16.6)
     toughness.remaining = 100
-    frame(16.8)
+    frame(16.8, "FULL", "106,156,255")
     toughness.remaining = 0
     frame(17.0, "BROKEN", "255,77,77")
     frame(19.6)
     toughness.remaining = 100
-    frame(19.8)
+    frame(19.8, "FULL", "106,156,255")
     -- Ability golden yellow, grenade grey, dog lavender.
     combat.charges = 0
-    frame(20.0)
+    frame(20.0, "FULL")
     combat.charges = 1
     frame(20.2, "ABILITY READY", "255,214,40")
     frame(22.3)
@@ -2875,6 +2971,290 @@ function mod:test_style_timeline(device, map, ammo_components, slot, template)
     hud:destroy()
     settings.ability_diagnostics, settings.live_broken, settings.alert_color, settings.preview = false, false, nil, false
     print("PASS: alert styling: fixed RELOAD label, AMMO LOW without underline, golden ABILITY READY, category colours, saved colour, toggle off, previews, pickups, rescue and respawn")
+end
+
+function mod:test_defence_alerts(device, map)
+    local dodge_path = "scripts/extension_systems/character_state_machine/character_states/utilities/dodge"
+    local knocked_down_path = "scripts/extension_systems/character_state_machine/character_states/player_character_state_knocked_down"
+    local knockdown_class = {on_enter = function() end}
+    self.require_callbacks[knocked_down_path](knockdown_class)
+    self.require_callbacks[knocked_down_path](knockdown_class)
+    assert(self.knockdown_hook_count == 1)
+    local template = {name = "melee"}
+    local weapon = {
+        capacity = 4.6, -- A resolved weapon dodge template can have a fractional allowance.
+        weapon_template = function(self) return self.template end,
+        dodge_template = function(self)
+            assert(not self.unreadable, "dodge template unavailable")
+            return {diminishing_return_start = self.capacity}
+        end,
+    }
+    local buffs = {extra = 0, stat_buffs = function(self) return {extra_consecutive_dodges = self.extra} end}
+    local data = {}
+    local dodge = {consecutive_dodges = 3, consecutive_dodges_cooldown = 0.75}
+    local movement = {is_dodging = false}
+    local unit
+    package.preload[dodge_path] = function()
+        return {
+            num_effective_dodges = function(player_unit, weapon_extension, buff_extension)
+                assert(player_unit == unit and weapon_extension == weapon and buff_extension == buffs)
+                return weapon_extension:dodge_template().diminishing_return_start + buff_extension:stat_buffs().extra_consecutive_dodges
+            end,
+            effective_dodges_have_reset = function(unit_data)
+                local current_dodge = unit_data:read_component("dodge_character_state")
+                local current_movement = unit_data:read_component("movement_state")
+                return not current_movement.is_dodging and unit_data.fixed_t > current_dodge.consecutive_dodges_cooldown
+            end,
+        }
+    end
+    local inventory = {wielded_slot = "slot_primary"}
+    local action = {slot_name = "slot_primary", template_name = "melee", current_action_name = "none", template = template}
+    weapon.template = template
+    local toughness = {
+        remaining = 10,
+        max_toughness = function() return 100 end,
+        remaining_toughness = function(self) return self.remaining end,
+    }
+    local character = {state_name = "walking"}
+    local live_components = {inventory = inventory, weapon_action = action, dodge_character_state = dodge,
+        movement_state = movement, character_state = character}
+    function data:read_component(key)
+        return live_components[key] or assert(components[key], key)
+    end
+    local extensions = {unit_data = data, weapon = weapon, toughness = toughness, buff = buffs}
+    local parent = {
+        player_unit = function() return unit end,
+        player_extensions = function() return extensions end,
+    }
+    assert(settings.live_toughness_recovered and settings.live_dodge)
+    local saved = {preview = false, live_low_mag = true, live_low_ammo = true, live_low_mag_duration = 2.5,
+        live_toughness = false, live_toughness_recovered = true, live_dodge = true, live_task = true,
+        live_task_duration = 1, alert_display = "icon_text", category_colors = true, toughness_threshold = 25}
+    for key, value in pairs(saved) do
+        saved[key], settings[key] = settings[key], value
+    end
+    map.a, device.interrupted = device, false
+    local hud = setmetatable({}, {__index = dofile(self.hud.filename .. ".lua")})
+    hud:init(parent, 0, 1)
+    local function frame(t, expected, rgb)
+        data.fixed_t = t
+        local draws = hud.draws
+        hud:draw(0, t)
+        local widget = hud._widgets_by_name.alert
+        local actual = hud.draws ~= draws and widget.content.message or nil
+        assert(actual == expected, ("%s: expected %s, got %s"):format(t, tostring(expected), tostring(actual)))
+        if actual then
+            mod.check_icons(hud, actual)
+        end
+        if rgb then
+            assert(table.concat(widget.style.label.text_color, ",", 2, 4) == rgb)
+        end
+    end
+
+    frame(0) -- Loading.
+    unit = {}
+    extensions.unit = unit
+    frame(0.2) -- Joins with one dodge and low toughness.
+    toughness.remaining, dodge.consecutive_dodges = 100, 4
+    frame(0.4) -- Initial low toughness is silent even when it fills.
+    dodge.consecutive_dodges = 3
+    frame(0.6) -- Increasing from zero to one is silent.
+    frame(0.75) -- The deadline must be passed before the chain resets.
+    assert(hud._dodge_state.remaining < 2)
+    frame(0.9) -- The old spent count stays in the component after reset.
+    assert(hud._dodge_state.remaining >= 4)
+    -- Entering a dodge writes the spent count before it writes the new deadline on exit.
+    movement.is_dodging, dodge.consecutive_dodges = true, 1
+    frame(1.05)
+    movement.is_dodging, dodge.consecutive_dodges_cooldown = false, 2.2
+    frame(1.2)
+    movement.is_dodging, dodge.consecutive_dodges = true, 2
+    frame(1.4)
+    movement.is_dodging, dodge.consecutive_dodges_cooldown = false, 2.6
+    frame(1.6)
+    movement.is_dodging, dodge.consecutive_dodges = true, 3
+    frame(1.8, "DODGE", "255,147,66") -- The vanilla HUD shows one bar for 4.6 minus 3.
+    movement.is_dodging, dodge.consecutive_dodges_cooldown = false, 3
+    frame(2.1, "DODGE")
+    frame(2.8) -- A fixed one second, no repeat while still at one.
+    dodge.consecutive_dodges = 2
+    inventory.wielded_slot, weapon.capacity = "slot_secondary", 3
+    frame(2.95) -- Inventory switched before the weapon action.
+    action.slot_name, action.current_action_name = "slot_secondary", "action_wield"
+    dodge.consecutive_dodges_cooldown = 5
+    frame(3.1)
+    action.current_action_name = "none"
+    frame(3.2) -- New weapon at one is silent.
+    inventory.wielded_slot, action.slot_name, weapon.capacity = "slot_primary", "slot_primary", 4
+    frame(3.35)
+    assert(hud._dodge_state.remaining == 2)
+    inventory.wielded_slot, action.slot_name, weapon.capacity = "slot_secondary", "slot_secondary", 3
+    frame(3.5) -- A swap completed between samples also rebaselines.
+    buffs.extra = 1
+    frame(3.65)
+    buffs.extra = 0
+    frame(3.8, "DODGE") -- Buff expiry on the same weapon can reduce the count.
+    settings.live_dodge = false
+    frame(3.95)
+    settings.live_dodge = true
+    frame(4.1) -- Toggling on at one is silent.
+    dodge.consecutive_dodges = 1
+    frame(4.25)
+    dodge.consecutive_dodges = 3
+    frame(4.4) -- Skipping one is silent.
+    dodge.consecutive_dodges = 1
+    frame(4.55)
+    weapon.unreadable = true
+    frame(4.7) -- A Lua error while reading the template stays local to dodge.
+    weapon.unreadable, dodge.consecutive_dodges = false, 2
+    frame(4.85) -- A failed read invalidates the dodge baseline.
+    extensions.weapon = nil
+    frame(5) -- A missing extension also stays local to dodge.
+    extensions.weapon = weapon
+
+    toughness.remaining = 25
+    frame(5.1)
+    toughness.remaining = 100
+    frame(5.2) -- Exactly the threshold did not arm.
+    toughness.remaining = 24
+    frame(5.4) -- The low warning is off.
+    toughness.remaining = 99.99
+    frame(5.6)
+    toughness.remaining = 100
+    frame(5.8, "FULL", "106,156,255")
+    frame(6.7, "FULL") -- Still visible during the final fade.
+    frame(6.8) -- One-second duration.
+    frame(7.4)
+    toughness.remaining = 70
+    frame(7.6)
+    toughness.remaining = 100
+    frame(7.8) -- Minor damage after display remains silent.
+
+    toughness.remaining, dodge.consecutive_dodges = 10, 1
+    dodge.consecutive_dodges_cooldown = 10
+    frame(8)
+    device.interrupted, dodge.consecutive_dodges, toughness.remaining = true, 2, 100
+    frame(8.2, "TASK") -- Both candidates lose to TASK.
+    assert(hud._toughness_state.full_recovery_armed)
+    device.interrupted = false
+    toughness.remaining = 90
+    frame(9.4) -- Neither a stale dodge warning nor a full-toughness notice.
+    settings.alert_display, toughness.remaining = "icon", 100
+    frame(9.6, "FULL", "106,156,255")
+    frame(11.2)
+    toughness.remaining = 10
+    frame(11.4)
+    unit = {}
+    extensions.unit, toughness.remaining = unit, 100
+    frame(11.6) -- Respawn clears both trackers.
+    toughness.remaining = 10
+    frame(11.8)
+    settings.live_toughness_recovered, toughness.remaining = false, 100
+    frame(12)
+    settings.live_toughness_recovered = true
+    frame(12.2) -- No catch-up alert after enabling.
+    toughness.remaining = 30
+    frame(12.4)
+    settings.toughness_threshold = 35
+    frame(12.6)
+    toughness.remaining = 100
+    frame(12.8) -- Raising the threshold is a silent baseline.
+    toughness.remaining = 34
+    frame(13)
+    settings.alert_display, toughness.remaining = "text", 100
+    frame(13.2, "FULL", "106,156,255")
+    frame(14.8)
+    toughness.remaining = 34
+    frame(15)
+    extensions.toughness = nil
+    frame(15.2)
+    extensions.toughness, toughness.remaining = toughness, 100
+    frame(15.4) -- Full recovery needs a continuous valid baseline.
+    toughness.remaining = 10
+    frame(15.6)
+    mod.reset_icons(nil)
+    settings.alert_display, toughness.remaining = "icon", 100
+    frame(15.8, "FULL", "106,156,255") -- Simple Assets unavailable.
+
+    -- Same-unit revival with the low warning and FULL enabled.
+    settings.live_toughness, settings.toughness_threshold = true, 25
+    frame(17)
+    toughness.remaining = 10
+    frame(17.2, "TOUGHNESS")
+    self.knockdown_callback(knockdown_class, {})
+    assert(hud._toughness_state.full_recovery_armed) -- Another player's knockdown does not clear this unit.
+    character.state_name, toughness.remaining = "knocked_down", 0
+    self.knockdown_callback(knockdown_class, unit)
+    assert(not hud._toughness_state.full_recovery_armed, "knockdown must disarm FULL")
+    frame(17.4)
+    character.state_name, toughness.remaining = "walking", 100
+    frame(17.6) -- The same unit's automatic refill is silent.
+
+    toughness.remaining = 10
+    frame(18, "TOUGHNESS")
+    device.interrupted, toughness.remaining = true, 100
+    frame(18.2, "TASK")
+    assert(hud._toughness_state.full_recovery_until)
+    character.state_name, toughness.remaining = "knocked_down", 0
+    self.knockdown_callback(knockdown_class, unit)
+    assert(not hud._toughness_state.full_recovery_armed and not hud._toughness_state.full_recovery_until)
+    character.state_name, toughness.remaining, device.interrupted = "walking", 100, false
+    frame(19.3) -- Pending FULL drops even if the HUD never draws while downed.
+
+    -- A minor hit may delay FULL within the window, but it cannot restart the clock.
+    settings.live_task_duration = 3
+    toughness.remaining = 10
+    frame(20, "TOUGHNESS")
+    device.interrupted = true
+    frame(20.2, "TASK")
+    toughness.remaining = 100
+    frame(20.4, "TASK")
+    local deadline = hud._toughness_state.full_recovery_until
+    assert(deadline == 20.4 + 2)
+    toughness.remaining = 90
+    frame(21.8, "TASK")
+    toughness.remaining = 100
+    frame(22, "TASK")
+    assert(hud._toughness_state.full_recovery_until == deadline, "minor damage and refill moved FULL's deadline")
+    frame(22.4, "TASK")
+    assert(not hud._toughness_state.full_recovery_armed and not hud._toughness_state.full_recovery_until)
+    device.interrupted = false
+    frame(23.3) -- The HUD slot is available after expiry.
+
+    -- Another qualifying hit can arm a fresh recovery cycle, even while FULL from the first is pending.
+    toughness.remaining = 10
+    frame(24, "TOUGHNESS")
+    device.interrupted, toughness.remaining = true, 100
+    frame(24.2, "TASK")
+    toughness.remaining = 15
+    frame(25.6, "TASK")
+    toughness.remaining = 100
+    frame(26.8, "TASK")
+    device.interrupted = false
+    frame(27.3, "FULL")
+
+    -- Use actual ammo sampling and dodge crossings with RELOAD and DODGE enabled.
+    local ranged = {name = "ranged", ranged = true, hud_configuration = {uses_ammunition = true}}
+    local magazine = {clips = {8, 0}, max_mag = 10, reserve = 80, max_reserve = 100}
+    live_components.slot_secondary = magazine
+    inventory.wielded_slot, action.slot_name = "slot_secondary", "slot_secondary"
+    action.template_name, action.template, weapon.template = ranged.name, ranged, ranged
+    dodge.consecutive_dodges_cooldown, dodge.consecutive_dodges = 40, 1
+    frame(30)
+    magazine.clips[1] = 2
+    frame(30.2, "RELOAD")
+    dodge.consecutive_dodges = 2
+    frame(30.4, "RELOAD") -- DODGE cannot shorten RELOAD's first second.
+    frame(31.3, "RELOAD") -- The blocked crossing is gone after the minimum.
+    dodge.consecutive_dodges = 1
+    frame(31.5, "RELOAD")
+    dodge.consecutive_dodges = 2
+    frame(31.7, "DODGE") -- A fresh crossing can interrupt RELOAD after its protected second.
+    hud:destroy()
+    for key, value in pairs(saved) do
+        settings[key] = value
+    end
+    print("PASS: dodge and full toughness HUD timelines, including revival, FULL expiry, RELOAD protection, resets and display modes")
 end
 
 dofile("tests/test_gameplay.lua")

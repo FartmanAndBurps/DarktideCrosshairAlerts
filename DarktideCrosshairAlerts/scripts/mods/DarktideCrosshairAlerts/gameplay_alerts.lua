@@ -78,6 +78,11 @@ end
 -- interfaces, the HUD can still render previews and decoder alerts.
 local Ammo, WeaponTemplate
 
+local function stable_weapon_action(slot, action)
+    return slot and action and action.slot_name == slot and action.template_name ~= "none"
+        and action.current_action_name ~= "action_wield" and action.current_action_name ~= "action_unwield"
+end
+
 local function ammo_snapshot(unit_data, loadout)
     Ammo = Ammo or require("scripts/utilities/ammo")
     WeaponTemplate = WeaponTemplate or require("scripts/utilities/weapon/weapon_template")
@@ -90,8 +95,7 @@ local function ammo_snapshot(unit_data, loadout)
     if not slot or not action then
         return
     end
-    if action.slot_name ~= slot or action.template_name == "none" or action.current_action_name == "action_wield"
-        or action.current_action_name == "action_unwield" then
+    if not stable_weapon_action(slot, action) then
         return "switching"
     end
     local template = WeaponTemplate.current_weapon_template(action)
@@ -250,11 +254,83 @@ function GameplayAlerts.ammo(state, unit_data, mag_threshold, reserve_threshold,
     return mag_alert and "live_low_mag" or nil, supply_alert and "live_low_ammo" or nil
 end
 
-function GameplayAlerts.toughness(state, extension, threshold, recovery, low_enabled, break_enabled)
+local Dodge
+
+local function dodge_snapshot(unit, unit_data, weapon, buff, loadout)
+    local inventory = unit_data:read_component("inventory")
+    local slot = inventory and inventory.wielded_slot
+    local action = unit_data:read_component("weapon_action")
+    if not stable_weapon_action(slot, action) then
+        return
+    end
+    local template = weapon:weapon_template()
+    if not template or template.name ~= action.template_name then
+        return
+    end
+    local dodge = unit_data:read_component("dodge_character_state")
+    local used = dodge and dodge.consecutive_dodges
+    if type(used) ~= "number" or not (used >= 0 and used < math.huge) then
+        return
+    end
+
+    Dodge = Dodge or require("scripts/extension_systems/character_state_machine/character_states/utilities/dodge")
+    local capacity = Dodge.num_effective_dodges(unit, weapon, buff)
+    if type(capacity) ~= "number" or not (capacity >= 0 and capacity < math.huge) then
+        return
+    end
+    -- The raw count can stay spent after a reset. The vanilla HUD floors the
+    -- remainder because a weapon's effective allowance can be fractional.
+    local spent = Dodge.effective_dodges_have_reset(unit_data) and 0 or used
+    local remaining = math.max(0, math.floor(capacity - spent))
+    local item = loadout and loadout.item_from_slot and loadout:item_from_slot(slot)
+    return remaining, slot, template, item
+end
+
+function GameplayAlerts.dodge(state, unit, unit_data, weapon, buff, loadout, enabled)
+    local ok, remaining, slot, template, item
+    if enabled and weapon and buff then
+        ok, remaining, slot, template, item = pcall(dodge_snapshot, unit, unit_data, weapon, buff, loadout)
+    end
+    if not ok or remaining == nil then
+        state.remaining = nil
+        return
+    end
+    local same_weapon = state.weapon == weapon and state.slot == slot and state.template == template
+        and state.item == item
+    local warn = same_weapon and state.remaining and state.remaining > 1 and remaining == 1
+    state.weapon, state.slot, state.template, state.item = weapon, slot, template, item
+    state.remaining = remaining
+    if warn then
+        return "live_dodge"
+    end
+end
+
+local full_recovery_validity = 2
+local full_recovery_states = setmetatable({}, {__mode = "kv"})
+local hooked_knockdowns = setmetatable({}, {__mode = "k"})
+
+mod:hook_require("scripts/extension_systems/character_state_machine/character_states/player_character_state_knocked_down", function(class)
+    if type(class) ~= "table" or type(class.on_enter) ~= "function" or hooked_knockdowns[class] then
+        return
+    end
+    mod:hook_safe(class, "on_enter", function(_, unit)
+        -- Vanilla refills toughness on exit. Clear FULL even if the HUD cannot draw while downed.
+        local state = full_recovery_states[unit]
+        if state then
+            state.full_recovery_armed, state.full_recovery_until = nil, nil
+        end
+    end)
+    hooked_knockdowns[class] = true
+end)
+
+function GameplayAlerts.toughness(state, extension, threshold, recovery, low_enabled, break_enabled, full_enabled, t, unit)
+    if unit and full_enabled then
+        full_recovery_states[unit] = state
+    end
     state.available = extension ~= nil
-    if not extension or not (low_enabled or break_enabled) then
-        state.percent = nil
-        state.sample = extension and "both toughness toggles off" or "toughness extension unavailable"
+    if not extension or not (low_enabled or break_enabled or full_enabled) then
+        state.percent, state.full_recovery_armed, state.full_recovery_until = nil, nil, nil
+        state.sample = extension and "toughness toggles off" or "toughness extension unavailable"
         return
     end
     local max_ok, maximum
@@ -266,8 +342,8 @@ function GameplayAlerts.toughness(state, extension, threshold, recovery, low_ena
         remaining_ok, remaining = pcall(extension.remaining_toughness, extension)
     end
     if not max_ok or not remaining_ok or type(maximum) ~= "number" or type(remaining) ~= "number"
-        or maximum <= 0 or maximum ~= maximum or remaining ~= remaining then
-        state.percent = nil
+        or not (maximum > 0 and maximum < math.huge) or not (math.abs(remaining) < math.huge) then
+        state.percent, state.full_recovery_armed, state.full_recovery_until = nil, nil, nil
         state.sample = "invalid toughness values"
         return
     end
@@ -275,7 +351,8 @@ function GameplayAlerts.toughness(state, extension, threshold, recovery, low_ena
     threshold = math.max(1, math.min(95, tonumber(threshold) or 25))
     recovery = math.max(threshold + 1, math.min(99, tonumber(recovery) or 50))
     local percent = math.min(100, 100 * math.max(0, remaining) / maximum)
-    local fresh = state.extension ~= extension or state.threshold ~= threshold or state.recovery ~= recovery
+    local same_threshold = state.extension == extension and state.threshold == threshold
+    local fresh = not same_threshold or state.recovery ~= recovery
     -- Compare percentages even when maximum toughness changes. The server keeps
     -- toughness damage when the maximum rises and reduces it when the maximum
     -- falls, so a capacity change alone never lowers the percentage. v0.3.0
@@ -303,6 +380,18 @@ function GameplayAlerts.toughness(state, extension, threshold, recovery, low_ena
     else
         state.sample = state.armed and "armed" or "waiting for recovery"
     end
+    if not full_enabled then
+        state.full_recovery_armed, state.full_recovery_until = nil, nil
+    elseif not same_threshold or state.full_recovery_armed == nil then
+        state.full_recovery_armed, state.full_recovery_until = false, nil
+    elseif state.percent >= threshold and percent < threshold then
+        state.full_recovery_armed, state.full_recovery_until = true, nil
+    elseif state.full_recovery_until and t >= state.full_recovery_until then
+        state.full_recovery_armed, state.full_recovery_until = false, nil
+    elseif state.full_recovery_armed and not state.full_recovery_until and remaining >= maximum then
+        -- A minor dip may hold the notice, but the first full sample fixes its deadline.
+        state.full_recovery_until = t + full_recovery_validity
+    end
     state.extension, state.maximum, state.remaining, state.percent = extension, maximum, remaining, percent
     state.threshold, state.recovery = threshold, recovery
 
@@ -311,6 +400,9 @@ function GameplayAlerts.toughness(state, extension, threshold, recovery, low_ena
     end
     if low_enabled and crossed_low then
         return "live_toughness"
+    end
+    if state.full_recovery_until and remaining >= maximum then
+        return nil, "live_toughness_recovered"
     end
 end
 
@@ -609,12 +701,11 @@ end
 
 -- One live message on screen. A new decoder interruption can replace any
 -- active message, including a previous TASK from a different interruption.
--- STIM sits below TASK and toughness and above ammunition: it is only useful
--- in the few seconds before the effect ends, while ammo warnings can wait.
-local priority = {live_task = 12, live_broken = 9, live_toughness = 6, live_stimm = 5.5, live_low_mag = 5,
-    live_low_ammo = 4, live_ability = 3, live_dog = 2, live_blitz = 1}
+-- STIM and DODGE are time-sensitive, while ammunition warnings can wait.
+local priority = {live_task = 12, live_broken = 9, live_toughness = 6, live_stimm = 5.5, live_dodge = 5.25,
+    live_low_mag = 5, live_low_ammo = 4, live_ability = 3, live_dog = 2, live_blitz = 1, live_toughness_recovered = 0.5}
 GameplayAlerts.priority = priority
-function GameplayAlerts.select(current, task, mag, reserve, minimum_visible, toughness, resource, stimm)
+function GameplayAlerts.select(current, task, mag, reserve, minimum_visible, toughness, resource, stimm, dodge, recovered)
     local shown = current and priority[current] or 0
     if task then
         -- A new interruption replaces any TASK or lower alert.
@@ -632,6 +723,10 @@ function GameplayAlerts.select(current, task, mag, reserve, minimum_visible, tou
     if stimm and (not current or priority[stimm] > priority[current]) then
         return stimm
     end
+    -- A dodge crossing that loses to RELOAD's protected first second is discarded.
+    if dodge and priority[dodge] >= shown and not (current == "live_low_mag" and minimum_visible) then
+        return dodge
+    end
     if minimum_visible then
         return
     end
@@ -645,6 +740,9 @@ function GameplayAlerts.select(current, task, mag, reserve, minimum_visible, tou
     -- Ability and blitz notices never interrupt anything of equal or higher rank.
     if resource and (not current or priority[resource] > priority[current]) then
         return resource
+    end
+    if recovered and not current then
+        return recovered
     end
 end
 

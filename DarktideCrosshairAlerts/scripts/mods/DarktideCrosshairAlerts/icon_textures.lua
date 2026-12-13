@@ -17,22 +17,29 @@
 -- costs only that file, and its reference is counted the moment its result
 -- arrives, against the loader that issued it. Each reference is given back once:
 --   * a failed URL at once, which clears vanilla's cached failure before a retry;
---   * a loaded texture only on mod unload (DMF reload or game exit), so ordinary
---     HUD recreation and mission changes keep using the same textures;
---   * a result that arrives after unload as soon as it arrives, unused.
--- If the loader can't take a reference back at unload, it is kept in a DMF
--- persistent table and returned by the next load of the mod, provided the same
--- loader is still in place (a replaced loader has destroyed its textures).
--- DMF destroys this mod's HUD element before on_unload, and texture() returns
--- nil after release, so no HUD draws a texture once it is given back.
+--   * a loaded texture only on release(), so ordinary HUD recreation and
+--     mission changes keep using the same textures;
+--   * a result that arrives after release as soon as it arrives, unused.
+-- release() runs when StateGame exits at game exit and on DMF's on_unload for a
+-- mod reload. At game exit Managers:destroy() deletes the URL loader before DMF
+-- runs on_unload, and vanilla's UrlLoaderManager.destroy only cancels pending
+-- requests: it destroys no texture. So the references are given back on
+-- StateGame's exit, and the later on_unload finds nothing left to give back.
+-- If no loader exists at release, the references are kept in a DMF persistent
+-- table and returned by the next load of the mod, provided the same loader is
+-- still in place; a replaced loader can't take them back, and the engine
+-- frees those textures when it shuts down.
+-- After release, texture() returns nil and nothing is requested or retried, so
+-- no HUD draws a texture once it is given back.
 local Icons = {}
 
--- Alert key -> approved artwork file name (HUD-Icon-Pack).
+-- Alert key -> artwork file name.
 Icons.files = {
     live_task = "objective",
     live_low_mag = "magazine",
     live_low_ammo = "low-ammunition",
     live_toughness = "shield",
+    live_toughness_recovered = "shield-filled",
     live_broken = "broken-shield",
     live_ability = "ability-ready",
     live_blitz = "grenade",
@@ -134,11 +141,11 @@ local function give_back(owner, url)
     if owner == current_loader() then
         pcall(owner.unload_texture, owner, url)
     elseif current_loader() == nil then
-        -- Briefly no loader: the next load of the mod gives it back.
+        -- No loader: the next load of the mod gives it back.
         local debts = owed[owner] or {}
         owed[owner] = debts
         debts[url] = (debts[url] or 0) + 1
-    end -- A replaced loader has already destroyed its textures.
+    end -- A replaced loader can't take it back; the engine frees it at shutdown.
 end
 
 local function refresh_status(reason)
@@ -289,8 +296,10 @@ function Icons.retry(simple_assets)
 end
 
 -- Gives back every reference this module holds and stops further use. Called
--- from the mod's on_unload, after DMF has destroyed the HUD element. Results
--- still in flight are given back when they arrive.
+-- when StateGame exits, while the URL loader still exists, and from the mod's
+-- on_unload (after DMF has destroyed the HUD element on a reload). A second
+-- call finds nothing left to give back. Results still in flight are given back
+-- when they arrive.
 function Icons.release()
     state.status, state.retry = "released", nil
     state.textures = {[64] = {}, [128] = {}}

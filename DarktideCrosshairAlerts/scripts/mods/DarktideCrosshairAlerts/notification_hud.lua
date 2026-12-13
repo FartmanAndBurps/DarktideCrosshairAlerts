@@ -11,8 +11,7 @@ local ammo_validity, ammo_minimum_visible = 10, 1
 -- single slot, and are dropped if the resource is no longer available.
 local resource_validity = 4
 local resource_keys = {live_ability = true, live_dog = true, live_blitz = true}
--- Toughness warnings show for a fixed 2.5 s.
-local urgent_keys = {live_toughness = true, live_broken = true}
+local fixed_durations = {live_toughness = 2.5, live_broken = 2.5, live_dodge = 1, live_toughness_recovered = 1}
 -- STIM shows for at most this long, and never past the effect's end.
 local stimm_display = 2
 -- A blitz gain this soon after the player's own grenade or ammo pickup is the pickup.
@@ -67,6 +66,8 @@ local palette = {
     live_low_ammo = {255, 255, 77, 77}, -- red
     live_broken = {255, 255, 77, 77}, -- red
     live_toughness = {255, 77, 210, 255}, -- cyan
+    live_toughness_recovered = {255, 106, 156, 255}, -- blue
+    live_dodge = {255, 255, 147, 66}, -- orange
     live_ability = {255, 255, 214, 40}, -- warm golden yellow
     live_dog = {255, 200, 168, 255}, -- lavender
     live_blitz = {255, 215, 215, 215}, -- light grey
@@ -85,6 +86,9 @@ local icon_outline_offsets = {{-1.5, 0}, {1.5, 0}, {0, -1.5}, {0, 1.5}}
 local function icon_visible(content)
     return content.icon_texture ~= nil
 end
+local function icon_outline_visible(content)
+    return content.show_icon_outline and icon_visible(content)
+end
 local icon_style_ids = {}
 for i = 1, #icon_outline_offsets + 1 do
     local style_id = i <= #icon_outline_offsets and "icon_outline_" .. i or "icon"
@@ -93,7 +97,7 @@ for i = 1, #icon_outline_offsets + 1 do
         pass_type = "texture",
         value = icon_material,
         style_id = style_id,
-        visibility_function = icon_visible,
+        visibility_function = style_id == "icon" and icon_visible or icon_outline_visible,
         style = {
             horizontal_alignment = "center",
             vertical_alignment = "center",
@@ -145,6 +149,7 @@ local function layout(widget, key, message, font_size, opacity, color, ui_render
         texture = mod.icons.texture(key, size * render_scale)
     end
     content.icon_texture = texture
+    content.show_icon_outline = key ~= "live_toughness_recovered"
     content.show_text = texture == nil or mode ~= "icon"
     local text_x, icon_x = 0, 0
     if texture and content.show_text then
@@ -210,7 +215,8 @@ function AlertHud:preview_unit()
     end)
     if ok and state and state.state_name and disabled and not disabled.is_disabled
         and not PlayerUnitStatus.is_disabled(state) then
-        return unit, data, extensions.visual_loadout, extensions.toughness, extensions.ability, extensions.buff
+        return unit, data, extensions.visual_loadout, extensions.toughness, extensions.ability, extensions.buff,
+            extensions.weapon
     end
 end
 
@@ -237,6 +243,7 @@ function AlertHud:reset_live_alerts()
     self._live = nil
     self._ammo_state = {}
     self._toughness_state = {}
+    self._dodge_state = {}
     self._ability_state = {}
     self._stimm_state = {}
     self._stimm_pending = nil
@@ -247,13 +254,16 @@ function AlertHud:reset_live_alerts()
     self._tracked_unit = nil
 end
 
--- Toughness keys share their IDs with the Mod Options toggles, so their
--- on-screen labels live under separate localization keys.
+-- On-screen labels are separate from their Mod Options toggle labels.
 local function alert_label(key)
     if key == "live_broken" then
         return mod:localize("alert_broken")
     elseif key == "live_toughness" then
         return mod:localize("alert_toughness")
+    elseif key == "live_toughness_recovered" then
+        return mod:localize("alert_toughness_recovered")
+    elseif key == "live_dodge" then
+        return mod:localize("alert_dodge")
     elseif key == "live_ability" then
         return mod:localize("alert_ability")
     elseif key == "live_dog" then
@@ -312,7 +322,7 @@ function AlertHud:stimm_candidate(gameplay, buff_extension)
     return self._stimm_pending and "live_stimm"
 end
 
-function AlertHud:sample_live(unit_data, t, loadout, toughness_extension, ability_extension, buff_extension)
+function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, ability_extension, buff_extension, weapon_extension)
     local gameplay = mod.gameplay_alerts
     if not gameplay or (self._next_sample and t < self._next_sample) then
         return
@@ -331,12 +341,14 @@ function AlertHud:sample_live(unit_data, t, loadout, toughness_extension, abilit
     end
     local task = task_pending and "live_task"
     local toughness_state = self._toughness_state
-    local toughness = gameplay.toughness(toughness_state, toughness_extension,
+    local toughness, recovered = gameplay.toughness(toughness_state, toughness_extension,
         mod:get("toughness_threshold"), mod:get("toughness_recovery"),
-        mod:get("live_toughness"), mod:get("live_broken"))
+        mod:get("live_toughness"), mod:get("live_broken"), mod:get("live_toughness_recovered"), t, unit)
     if toughness then
         toughness_state.decided_at = t
     end
+    local dodge = gameplay.dodge(self._dodge_state, unit, unit_data, weapon_extension, buff_extension, loadout,
+        mod:get("live_dodge"))
     local ammo = self._ammo_state
     local mag_enabled, reserve_enabled = mod:get("live_low_mag"), mod:get("live_low_ammo")
     local mag, reserve
@@ -392,9 +404,9 @@ function AlertHud:sample_live(unit_data, t, loadout, toughness_extension, abilit
     local stimm = self:stimm_candidate(gameplay, buff_extension)
     live = self._live
     local current = live and live.key
-    -- Only ammo and toughness alerts get the one-second protection from ammo.
+    -- Recovery is informational and yields immediately to ammunition.
     local protected = live and not resource_keys[current] and current ~= "live_task"
-        and t - live.started_at < ammo_minimum_visible
+        and current ~= "live_toughness_recovered" and t - live.started_at < ammo_minimum_visible
     local resource = self:resource_candidate(gameplay, ability_extension, t)
     -- A waiting RELOAD is held while the player is already reloading (M3, 0.9.2).
     -- It keeps its expiry; a reload that refills the magazine cancels it, and an
@@ -405,12 +417,17 @@ function AlertHud:sample_live(unit_data, t, loadout, toughness_extension, abilit
     end
     local key = gameplay.select(current, task,
         ammo.equipped and ammo.mag_pending_until and not mag_held and "live_low_mag",
-        ammo.equipped and warning and warning.pending and "live_low_ammo", protected, toughness, resource, stimm)
+        ammo.equipped and warning and warning.pending and "live_low_ammo", protected, toughness, resource, stimm,
+        dodge, recovered)
     local message = key and alert_label(key)
     if toughness then
         local blocker = task or (key ~= toughness and key) or current
         toughness_state.decision = key == toughness and "emitted " .. alert_label(toughness)
             or "dropped " .. alert_label(toughness) .. ": " .. (blocker and alert_label(blocker) or "higher priority") .. " visible"
+    elseif key == "live_toughness_recovered" then
+        toughness_state.full_recovery_armed, toughness_state.full_recovery_until = false, nil
+        toughness_state.decided_at = t
+        toughness_state.decision = "emitted " .. message
     end
     self:record_toughness_sample(t)
     self:record_supply_sample(t)
@@ -795,9 +812,11 @@ function AlertHud:toughness_diagnostics()
         vanilla_ok, vanilla = pcall(extension.current_toughness_percent, extension)
     end
     local vanilla_text = vanilla_ok and type(vanilla) == "number" and string.format("%.1f%%", vanilla * 100) or "n/a"
+    local full_recovery = state.full_recovery_armed == nil and "off"
+        or (state.full_recovery_until and "queued" or state.full_recovery_armed and "armed" or "disarmed")
     return mod:localize("toughness_sample", state.remaining, state.maximum, state.percent, vanilla_text,
         state.threshold, state.recovery, state.armed and "armed" or "disarmed", state.max_changes or 0,
-        state.sample or "no data", decision), recent
+        state.sample or "no data", decision, full_recovery), recent
 end
 
 function AlertHud:mag_diagnostics()
@@ -847,13 +866,14 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
     if mod.update_icons then
         mod.update_icons(t)
     end
-    local unit, unit_data, loadout, toughness_extension, ability_extension, buff_extension
+    local unit, unit_data, loadout, toughness_extension, ability_extension, buff_extension, weapon_extension
     if mod:is_enabled() then
-        unit, unit_data, loadout, toughness_extension, ability_extension, buff_extension = self:preview_unit()
+        unit, unit_data, loadout, toughness_extension, ability_extension, buff_extension, weapon_extension = self:preview_unit()
     end
     if not unit then
         self:clear_preview()
         self._live = nil
+        self._dodge_state.remaining = nil
         -- Keep baselines while the same unit is netted, pounced or downed, so
         -- recovering from a disable doesn't silently re-baseline low values.
         local parent = self._parent
@@ -876,7 +896,7 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
     if live and (not mod:get(live.key) or (live.expires_at and t >= live.expires_at)) then
         self._live = nil
     end
-    self:sample_live(unit_data, t, loadout, toughness_extension, ability_extension, buff_extension)
+    self:sample_live(unit, unit_data, t, loadout, toughness_extension, ability_extension, buff_extension, weapon_extension)
 
     if not mod:get("preview") or (self._preview and self._preview.unit ~= unit) then
         self:clear_preview()
@@ -893,7 +913,7 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
         if not preview.persistent then
             local duration_key = resource_keys[preview.key] and "ability_alert_duration"
                 or preview.key and (preview.key .. "_duration") or "alert_duration"
-            preview.expires_at = t + (urgent_keys[preview.key] and 2.5 or mod:get(duration_key))
+            preview.expires_at = t + (fixed_durations[preview.key] or mod:get(duration_key))
         end
     end
 

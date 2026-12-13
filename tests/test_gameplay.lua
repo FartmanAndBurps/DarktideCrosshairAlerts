@@ -679,9 +679,26 @@ do
     print("PASS: stimm buff reads, Stimm Lab duration, one warning per cycle, extension, correction, reinjection, invalid data and priorities")
 end
 
+do
+    local select = Gameplay.select
+    local dodge, full = "live_dodge", "live_toughness_recovered"
+    assert(select("live_low_mag", nil, nil, nil, true, nil, nil, nil, dodge, full) == nil, "DODGE displaced protected RELOAD")
+    assert(select("live_low_mag", nil, nil, nil, false, nil, nil, nil, dodge, full) == dodge)
+    assert(select("live_low_ammo", nil, nil, nil, true, nil, nil, nil, dodge, full) == dodge)
+    assert(select("live_low_mag", nil, nil, nil, true, nil, nil, "live_stimm", dodge, full) == "live_stimm")
+    assert(select("live_stimm", nil, nil, nil, false, nil, nil, nil, dodge, full) == nil)
+    assert(select(nil, nil, nil, nil, false, "live_broken", nil, "live_stimm", dodge, full) == "live_broken")
+    assert(select(nil, nil, nil, nil, false, nil, nil, "live_stimm", dodge, full) == "live_stimm")
+    assert(select(nil, nil, nil, nil, false, nil, "live_blitz", nil, nil, full) == "live_blitz")
+    assert(select(full, nil, nil, "live_low_ammo", false) == "live_low_ammo")
+end
+
 -- Exercise the actual HUD with live alerts enabled and synthetic previews disabled.
 Managers = {state = {extension = manager}}
 mod.reset_icons(mod.new_simple_assets(), true) -- Timelines run with the approved icons loaded.
+assert(mod:get("live_toughness_recovered") == false and mod:get("live_dodge") == false)
+mod:set_setting("live_toughness_recovered", true)
+mod:set_setting("live_dodge", true)
 mod:test_live_hud(a, map, components, slot)
 mod:test_ammo_timelines(a, map, components, slot, template)
 mod:test_ability_timeline(a, map, components, slot, template)
@@ -700,3 +717,5 @@ for _, mode in ipairs({"text", "icon"}) do
 end
 mod:set_setting("alert_display", "icon_text")
 print("PASS: ammo, styling and stimm timelines repeated in Text only and Icon only modes")
+mod.reset_icons(mod.new_simple_assets(), true)
+mod:test_defence_alerts(a, map)

@@ -1,8 +1,8 @@
 # Darktide Crosshair Alerts
 
-Version **1.0.0** for the Darktide Mod Framework (DMF).
+Version **1.1.0** for the Darktide Mod Framework (DMF).
 
-Crosshair Alerts replaces ordinary reticles with a configurable dot and shows short, high-contrast alerts just below the centre of the screen: a stalled data interrogator, a low magazine or low total ammunition, low or broken toughness, a combat ability or blitz becoming ready, the Arbites dog command, and an expiring stimm. Every alert has its own toggle in Mod Options. Alerts can show an icon with text, an icon only, or text only.
+Crosshair Alerts replaces ordinary reticles with a configurable dot and shows short, high-contrast alerts just below the centre of the screen. The alerts cover mission objectives, ammunition, toughness, dodges, ability and blitz charges, the Arbites dog command, and stimm expiration. Every alert has its own toggle in Mod Options.
 
 ## Requirements
 
@@ -26,24 +26,27 @@ One alert is shown at a time, in a single widget 60 UI units below screen centre
 | **AMMO LOW** | The weapon's total ammunition (magazine plus reserve) falls below its threshold (25%) on a shot. Never for weapons without reserve. | On, 2.5 s |
 | **TOUGHNESS** | Toughness drops below 25%. Rearms after recovering above 50%. | On, 2.5 s |
 | **BROKEN** | Toughness goes from a positive value to zero. | Off, 2.5 s |
+| **FULL** | Toughness reaches 100% after falling below the configured warning threshold. | Off, 1 s |
+| **DODGE** | The remaining effective dodge count drops to one with the same weapon. Rearms above one. | Off, 1 s |
 | **ABILITY READY** | The combat ability goes from no usable charge to one. | On, 2 s |
 | **GRENADE +N** / **BLITZ +N** | Blitz charges increase. Large pools (more than four) alert only when refilled from empty. | On, 2 s |
 | **DOG READY** | The Arbites whistle (Remote Detonation) regains a charge from empty. | On, 2 s |
 | **STIM 3s** | An active stimm has your threshold (3 s) or less left. Once per injection, at most 2 s on screen. | On |
 
-**Priority:** TASK, BROKEN, TOUGHNESS, STIM, RELOAD, AMMO LOW, ABILITY READY, DOG READY, then GRENADE or BLITZ. TASK and toughness interrupt ammunition alerts at once; STIM interrupts ammunition and ability alerts. An ammunition alert stays visible for at least one second before another ammunition alert replaces it.
+In descending priority, the order is TASK, BROKEN, TOUGHNESS, STIM, DODGE, RELOAD, AMMO LOW, ABILITY READY, DOG READY, GRENADE or BLITZ, then FULL. TASK, BROKEN, TOUGHNESS and STIM can interrupt ammunition alerts immediately. DODGE can interrupt AMMO LOW immediately and RELOAD after its first second. A blocked dodge warning is discarded. Ammunition alerts keep their one-second protection from other ammunition alerts.
 
-**Colours:** with **Colour alerts by category** on (default), RELOAD is amber, AMMO LOW and BROKEN red, TOUGHNESS cyan, ABILITY READY golden yellow, DOG READY lavender, STIM lime and GRENADE or BLITZ light grey. TASK and previews use **Notification colour** (default #FFF56B). With category colours off, every alert uses Notification colour. The colour tints the icon as well as the text.
+With **Colour alerts by category** on (default), RELOAD is amber, AMMO LOW and BROKEN red, TOUGHNESS cyan, FULL blue, DODGE orange, ABILITY READY golden yellow, DOG READY lavender, STIM lime and GRENADE or BLITZ light grey. TASK and previews use **Notification colour** (default #FFF56B). With category colours off, every alert uses Notification colour. The colour tints the icon as well as the text.
 
 ### How alerts behave
 
-- **Baselines.** Starting a mission, respawning, hot-joining, equipping a different weapon, changing an ability or changing a threshold records a silent baseline, so a value that is already low does not alert. Being netted, pounced or downed keeps the baseline, so a crossing during a disable shows on release.
+- **Baselines.** Starting a mission, respawning, hot-joining, equipping a different weapon, changing an ability or changing a threshold records a silent baseline, so a value that is already low does not alert. The low and broken toughness warnings keep their baselines through disables, so a crossing during a disable can show on release.
 - **Ammunition.** Only the wielded ranged weapon counts, and only the clips in use. Reloading, or picking up enough ammunition to get back above the threshold, rearms the alert. Ammunition alerts wait while the ranged weapon is stowed: a crossing can wait up to 10 seconds of weapon-out time and appears when you draw the weapon again if it is still low. A reload keeps the last stable total, so a shot that crosses 25% as a reload starts warns once when the reload ends. A pending RELOAD waits while you reload and is cancelled if the reload refills the magazine.
 - **Abilities and blitz.** ABILITY READY follows the synced charge count, as the vanilla ability icon does; a paused cooldown or free-use buff doesn't count. Multi-charge abilities alert only on the empty-to-usable step. Gains in the same 100 ms sample combine, and a further gain while GRENADE +N is visible or waiting updates it (GRENADE +2). Smite and Chain Lightning have no charge count and never alert.
 - **Pickups are silent.** Your own grenade and ammunition-crate pickups don't show GRENADE +N: a read-only hook on the pickup interaction gives each pickup a two-second credit, and the next blitz gain within that time uses it. Ordinary ammunition clips count as blitz pickups only with talents that let ammunition refill the blitz (Zealot Throwing Knives). Another player's pickup doesn't affect yours.
-- **Waiting notices.** Ability and blitz notices rank below TASK, toughness and ammunition and never interrupt another alert. Each can wait up to four seconds, at most one per alert. A waiting notice is dropped if it expires, its charge is spent or the ability is used again, its toggle is turned off, or the ability changes.
+- **Waiting notices.** Ability and blitz notices rank above only FULL. They never interrupt a higher-ranked alert, but a new notice replaces FULL or a lower-ranked notice (ABILITY READY, then DOG READY, then GRENADE or BLITZ). Each can wait up to four seconds, at most one per alert. A waiting notice is dropped if it expires, its charge is spent or the ability is used again, its toggle is turned off, or the ability changes.
 - **Stimm.** STIM reads the running stimm buff, including Stimm Lab's extra duration and later extensions. Covered: the Hive Scum stimm and picked-up combat stimms (power, speed and ability). A stimm already inside the threshold when first seen (joining, respawning) stays silent. A STIM held back by TASK or toughness shows the real remaining time, and is dropped if the effect has ended.
-- **Toughness.** The recovery threshold is always at least one percentage point above the warning threshold. If one sample crosses both, only BROKEN is shown (when enabled).
+- **Toughness.** The low warning rearms above its configured rearm threshold, which is at least one percentage point above the warning threshold. BROKEN takes precedence when damage crosses both warning thresholds in one sample. FULL uses the warning threshold even with the low warning off. An already-low baseline is silent. FULL can wait for the HUD slot for up to two seconds from the first full-toughness sample and appears only at full toughness. Minor damage leaves that deadline in place. Being downed clears the recovery cycle, keeping the automatic refill on revival silent.
+- **Dodge.** The count uses Darktide's weapon and talent/buff allowance, spent consecutive dodges and reset rules. It floors the remaining allowance to a whole number, matching the vanilla dodge counter. A new weapon, unreadable state or return to player control starts a silent baseline. The alert is skipped if a more urgent alert occupies the slot at the crossing.
 
 ## Display modes and icons
 
@@ -53,15 +56,15 @@ One alert is shown at a time, in a single widget 60 UI units below screen centre
 - **Icon only**: the icon alone, centred.
 - **Text only**: text alone, as in earlier versions.
 
-Timing, priorities, durations, colours, fade and pop are the same in every mode. Previews (TEST ALERT, TEST WARNING) have no category and stay text in every mode.
+Timing, priorities, durations, colours, fade and pop are the same in every mode. DODGE and previews (TEST ALERT, TEST WARNING) stay text in every mode.
 
-The icons are the approved HUD icon pack, shipped as transparent PNGs in `assets/icons/64` and `assets/icons/128`: TASK objective, RELOAD magazine, AMMO LOW low ammunition, TOUGHNESS shield, BROKEN broken shield, ABILITY READY lightning bolt, GRENADE and BLITZ grenade, DOG READY dog command, STIM stimulant. The icon is 28 UI units at the default text size and scales with the text. The 128 px export is used when the icon is drawn larger than 64 screen pixels (for example at 4K).
+The icons ship as transparent PNGs in `assets/icons/64` and `assets/icons/128`. TASK uses the objective icon, RELOAD the magazine, AMMO LOW low ammunition, TOUGHNESS the outlined shield, FULL the solid shield, BROKEN the broken shield, ABILITY READY the lightning bolt, GRENADE and BLITZ the grenade, DOG READY the dog command, and STIM the stimulant. The icon is 28 UI units at the default text size and scales with the text. The 128 px export is used when the icon is drawn larger than 64 screen pixels (for example at 4K).
 
-**Simple Assets is optional.** Icons need it to load the PNGs; it serves them to vanilla's texture loader. Without Simple Assets, while icons are still loading, or for any icon that failed to load, that alert shows its text exactly as in Text only. A missing 64 px or 128 px file falls back to the other size. A failed file is retried at most three times (5 and then 30 seconds apart). Loaded icons are kept across missions and released when the mod unloads.
+**Simple Assets is optional.** Icons need it to load the PNGs; it serves them to vanilla's texture loader. Without Simple Assets, while icons are still loading, or for any icon that failed to load, that alert shows its text exactly as in Text only. A missing 64 px or 128 px file falls back to the other size. A failed file is retried at most three times (5 and then 30 seconds apart). Loaded icons are kept across missions and released on a DMF reload, or at game exit before the game shuts down its texture loader.
 
 ## Mod Options
 
-Existing saved settings carry over unchanged from every 0.x development build.
+Existing saved settings carry over, including DODGE and FULL choices from development builds. Both alerts start off on a fresh install or an upgrade from 1.0.0.
 
 | Group | Settings (default) |
 |---|---|
@@ -69,7 +72,8 @@ Existing saved settings carry over unchanged from every 0.x development build.
 | **Appearance** | Notification colour (#FFF56B) · Notification text size (23, 14–48) · Distance below centre (60, 30–250) · Colour alerts by category (on) · Alert display mode (Icon + text) |
 | **Mission Alerts** | TASK (on) · Task text size (26) · Task duration (5 s) |
 | **Ammunition** | LOW MAG (on) · Low magazine threshold % (20) · Small magazine warning, rounds (1; 0 turns it off) · Low magazine duration (2.5 s) · LOW AMMO (on) · Low ammunition threshold % (25) · Low ammunition duration (2.5 s) |
-| **Toughness** | Warn at low toughness (on) · Warning threshold % (25) · Rearm above % (50) · Warn when toughness breaks (off) |
+| **Toughness** | Warning threshold % (25, shared by TOUGHNESS and FULL) · Warn at low toughness (on) · Rearm above % (50) · Warn when toughness breaks (off) · Show full toughness recovery (off) |
+| **Dodge** | Warn at one effective dodge (off) |
 | **Abilities & Blitz** | Combat ability ready (on) · Blitz or grenade replenished (on) · Arbites dog command ready (on) · Ability and blitz duration (2 s) |
 | **Stimm** | Stimm expiration warning (on) · Warning threshold, seconds (3, 1–10) |
 | **Testing & Diagnostics** | Enable preview notifications (on) · Preview brief notification (key, unbound) · Brief preview duration (2 s) · on-demand magazine, ammunition supply, toughness and ability diagnostics (off) |
@@ -78,7 +82,7 @@ Existing saved settings carry over unchanged from every 0.x development build.
 
 You need a working Darktide Mod Loader and DMF. Close Darktide first.
 
-1. Extract `DarktideCrosshairAlerts-1.0.0.zip` into the game's `mods` folder, so that `mods/DarktideCrosshairAlerts/DarktideCrosshairAlerts.mod` exists. A mod manager that installs Darktide mods into `mods` does the same.
+1. Extract `DarktideCrosshairAlerts-1.1.0.zip` into the game's `mods` folder, so that `mods/DarktideCrosshairAlerts/DarktideCrosshairAlerts.mod` exists. A mod manager that installs Darktide mods into `mods` does the same.
 2. Add the line `DarktideCrosshairAlerts` to `mods/mod_load_order.txt`, after `dmf` if it is listed.
 3. Start the game and open **Mod Options → Crosshair Alerts**.
 
@@ -94,7 +98,7 @@ Fresh install:
 (
   set -e
   game_dir="/run/media/$USER/Games/SteamLibrary/steamapps/common/Warhammer 40,000 DARKTIDE"
-  archive="$HOME/Downloads/DarktideCrosshairAlerts-1.0.0.zip"
+  archive="$HOME/Downloads/DarktideCrosshairAlerts-1.1.0.zip"
   mod_dir="$game_dir/mods/DarktideCrosshairAlerts"
   load_order="$game_dir/mods/mod_load_order.txt"
 
@@ -114,13 +118,13 @@ Fresh install:
 
 ### Upgrade
 
-Replace the `mods/DarktideCrosshairAlerts` folder with the new one while the game is closed. Saved settings, the load order, Simple Assets and DMF stay in place, and no files need deleting. (From a 0.8.x or earlier development build, also delete `scripts/mods/DarktideCrosshairAlerts/alert_symbols.lua`.) Restart the game rather than using a DMF reload, so icon textures held by the old build are released. The script below backs up the installed mod folder outside the game before replacing its files:
+Replace the `mods/DarktideCrosshairAlerts` folder with the new one while the game is closed. Saved settings, the load order, Simple Assets and DMF stay in place, and no files need deleting. (From a 0.8.x or earlier development build, also delete `scripts/mods/DarktideCrosshairAlerts/alert_symbols.lua`.) Restart the game to release the previous build's icon textures. Enable **Warn at one effective dodge** under **Dodge** and **Show full toughness recovery** under **Toughness** in Mod Options if you want either alert. FULL uses the existing toughness warning threshold. The script below backs up the installed mod folder outside the game before replacing its files.
 
 ```bash
 (
   set -e
   game_dir="/run/media/$USER/Games/SteamLibrary/steamapps/common/Warhammer 40,000 DARKTIDE"
-  archive="$HOME/Downloads/DarktideCrosshairAlerts-1.0.0.zip"
+  archive="$HOME/Downloads/DarktideCrosshairAlerts-1.1.0.zip"
   mod_dir="$game_dir/mods/DarktideCrosshairAlerts"
 
   unzip -tq "$archive"
@@ -144,7 +148,7 @@ Replace the `mods/DarktideCrosshairAlerts` folder with the new one while the gam
 
 ## Known limitations
 
-- **Sampling.** Alerts sample game state every 100 ms. A very short decoder interruption, or a crossing that reverses between samples (including a toughness break and recovery), can be missed.
+- **Sampling.** Alerts sample game state every 100 ms. A very short decoder interruption, a dodge count that skips one between samples, or a toughness crossing that reverses between samples can be missed.
 - **Inferred firing.** RELOAD treats a magazine decrease outside reload and wield actions as a shot. Unusual weapon actions that move rounds may need representative testing.
 - **Blitz pickups.** Pickups are matched to blitz gains by time (two-second credits), because the refill happens on the server. A talent regeneration that lands within a pickup's two seconds is silent, and in rare timing the regeneration may use the credit so the refill shows instead.
 - **Not covered.** Stimm Supply fields and the corruption-healing stimm have no shared stimm timer and never show STIM. Ordinary dog targeting has no client-visible cooldown, so only the whistle charge shows DOG READY.
@@ -157,8 +161,25 @@ Run `luajit tests/test_mod.lua` (or `lua5.1 tests/test_mod.lua`) from the reposi
 
 The `DarktideCrosshairAlerts` folder is the mod as shipped, including its copy of `LICENSE`; release ZIPs contain only that folder.
 
+### Fedora in-game checks
+
+Enable DODGE and FULL in Mod Options before testing them.
+
+1. In the Psykhanium, enable the vanilla dodge counter. Check that DODGE appears once as the counter drops to one remaining bar, then repeat after all bars refill. Try a melee weapon and a ranged weapon with different dodge limits, and include a dodge into a slide.
+2. Spend dodges, then quickly switch to a weapon whose smaller limit leaves one remaining. Verify the switch is silent. Also check mission loading, joining a mission in progress, respawning and enabling the toggle while at one.
+3. In co-op, take toughness below the warning threshold and recover to full. Check the shield appears once, then repeat with the low toughness warning off. A minor hit, staying exactly at the threshold, and spawning already full should all be silent. Go down after arming FULL and verify the automatic refill on revival is silent.
+4. Check alert overlap. TASK, toughness warnings and STIM should take precedence over DODGE. Reach one dodge during RELOAD's first second and confirm the warning does not appear later. Try another crossing after the first second. Recover to full while TASK occupies the HUD, then let TASK outlast FULL's two-second window and confirm no late shield appears after a minor dip and refill.
+5. Check Icon + text, Icon only and Text only. With Simple Assets loaded and category colours enabled, the solid blue recovery shield should appear for one second in the icon modes. With Simple Assets unavailable, the alert should read FULL. DODGE should stay orange text in each mode with category colours enabled.
+6. Quit the game normally, once after reaching character selection and once after a Psykhanium session. In the newest console log, `DMF:ON_GAME_STATE_CHANGED(), status: exit, state: StateGame` should come before `DMF:ON_UNLOAD()`. Check for zero unreleased Crosshair Alerts textures.
+
 ## Version history
 
+- **1.1.0** adds the optional DODGE and FULL alerts and fixes icon texture cleanup on shutdown.
+- **1.1.0-dev.4** releases icon textures at game exit before the game shuts down its texture loader, so the exit log no longer reports them as still loaded. README corrections.
+- **1.1.0-dev.3** clears FULL on knockdown, limits its wait to two seconds, and protects RELOAD's first second from DODGE.
+- **1.1.0-dev.2** shortens the labels to DODGE and FULL and gives full toughness recovery a solid shield with a one-second duration.
+- **1.1.0-dev.1** fixes the missing DODGE 1 warning for fractional weapon dodge allowances.
+- **1.1.0-dev** adds DODGE 1 and full toughness recovery alerts.
 - **1.0.0:** first release under the MIT License, identical in code to 1.0.0-rc1 and the verified 0.9.6 source.
 - **1.0.0-rc1:** release candidate. Version and documentation only.
 - **0.9.5–0.9.6:** icon textures retried a bounded number of times after a failure, released on mod unload, and requested one file at a time so one failing file can't affect the others.
@@ -172,13 +193,17 @@ The `DarktideCrosshairAlerts` folder is the mod as shipped, including its copy o
 
 Released under the [MIT License](LICENSE). Copyright (c) 2026 FartmanAndBurps. The release ZIP includes the same `LICENSE` inside the `DarktideCrosshairAlerts` folder.
 
-The license covers the mod's code and its nine HUD icons, which were made for this project. Warhammer 40,000: Darktide, the Darktide Mod Loader, DMF and Simple Assets are separate works by their respective owners; none of them is included or covered by this license.
+The license covers the mod's code and its ten HUD icons, which were made for this project. Warhammer 40,000: Darktide, the Darktide Mod Loader, DMF and Simple Assets are separate works by their respective owners; none of them is included or covered by this license.
 
 ## References
 
-- [Player toughness extension](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/extension_systems/toughness/player_unit_toughness_extension.lua) · [HUD player extensions](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/managers/ui/ui_hud.lua)
-- [Decoder device system](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/extension_systems/decoder_device/decoder_device_system.lua) · [Decoder extension](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/extension_systems/decoder_device/decoder_device_extension.lua)
-- [Ammo utility](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/utilities/ammo.lua) · [Vanilla weapon HUD](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/ui/hud/elements/player_weapon/hud_element_player_weapon.lua)
-- [Vanilla crosshair](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/ui/hud/elements/crosshair/hud_element_crosshair.lua) · [Centre dot and hit indicators](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/ui/utilities/crosshair.lua)
-- [URL texture loader](https://github.com/Aussiemon/Darktide-Source-Code/blob/master/scripts/managers/url_loader/url_loader_manager.lua) · [Simple Assets source](https://github.com/deluxghost/darktide-mods/tree/main/SimpleAssets)
+Game script references use the decompiled Darktide 1.14.2 snapshot. [Source revision](https://github.com/Aussiemon/Darktide-Source-Code/commit/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6)
+
+- [Player toughness extension](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/toughness/player_unit_toughness_extension.lua) · [Knockdown and revival](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/character_state_machine/character_states/player_character_state_knocked_down.lua#L63-L163) · [HUD player extensions](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/managers/ui/ui_hud.lua)
+- [Effective dodge count and reset](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/character_state_machine/character_states/utilities/dodge.lua#L254-L277) · [Dodge cost and diminishing returns](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/character_state_machine/character_states/player_character_state_dodging.lua)
+- [Vanilla dodge counter rounding](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/ui/hud/elements/dodge_counter/hud_element_dodge_counter.lua#L140-L186)
+- [Decoder device system](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/decoder_device/decoder_device_system.lua) · [Decoder extension](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/decoder_device/decoder_device_extension.lua)
+- [Ammo utility](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/utilities/ammo.lua) · [Vanilla weapon HUD](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/ui/hud/elements/player_weapon/hud_element_player_weapon.lua)
+- [Vanilla crosshair](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/ui/hud/elements/crosshair/hud_element_crosshair.lua) · [Centre dot and hit indicators](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/ui/utilities/crosshair.lua)
+- [URL texture loader](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/managers/url_loader/url_loader_manager.lua) · [Simple Assets source](https://github.com/deluxghost/darktide-mods/tree/main/SimpleAssets)
 - [DMF mod layout](https://github.com/Darktide-Mod-Framework/Darktide-Mod-Framework/wiki/Creating-Mods) · [Hooks](https://github.com/Darktide-Mod-Framework/Darktide-Mod-Framework/wiki/hooks) · [Custom HUD elements](https://github.com/Darktide-Mod-Framework/Darktide-Mod-Framework/wiki/hud-elements)

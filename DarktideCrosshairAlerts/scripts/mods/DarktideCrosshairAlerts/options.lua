@@ -42,11 +42,15 @@ return {
                 } },
             } },
             { setting_id = "group_toughness", type = "group", sub_widgets = {
+                { setting_id = "toughness_threshold", type = "numeric", default_value = 25, range = {1, 95} },
                 { setting_id = "live_toughness", type = "checkbox", default_value = true, sub_widgets = {
-                    { setting_id = "toughness_threshold", type = "numeric", default_value = 25, range = {1, 95} },
                     { setting_id = "toughness_recovery", type = "numeric", default_value = 50, range = {2, 99} },
                 } },
                 { setting_id = "live_broken", type = "checkbox", default_value = false },
+                { setting_id = "live_toughness_recovered", type = "checkbox", default_value = false },
+            } },
+            { setting_id = "group_dodge", type = "group", sub_widgets = {
+                { setting_id = "live_dodge", type = "checkbox", default_value = false },
             } },
             { setting_id = "group_abilities", type = "group", sub_widgets = {
                 { setting_id = "live_ability", type = "checkbox", default_value = true },

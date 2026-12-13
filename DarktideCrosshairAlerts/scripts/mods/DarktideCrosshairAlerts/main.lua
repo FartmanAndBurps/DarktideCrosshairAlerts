@@ -132,8 +132,19 @@ function mod.update_icons(t)
     end
 end
 
--- DMF reload (after it has destroyed the HUD element) or game exit: give back
--- every URL-loader reference this load of the mod acquired.
+-- Game exit: the mod loader reports StateGame's exit before StateGame.on_exit
+-- runs Managers:destroy(), which deletes the URL loader before DMF's on_unload.
+-- Give the icon references back here, while the loader can still destroy the
+-- textures. Exits of inner states (menus, missions) are ignored.
+function mod.on_game_state_changed(status, state_name)
+    if status == "exit" and state_name == "StateGame" and mod.icons then
+        mod.icons.release()
+    end
+end
+
+-- DMF reload (after it has destroyed the HUD element): give back every
+-- URL-loader reference this load of the mod acquired. At game exit this runs
+-- after the StateGame release above and finds nothing left to give back.
 function mod.on_unload()
     if mod.icons then
         mod.icons.release()
