@@ -2,8 +2,9 @@
 -- read from the decompiled source: remaining/max charges report 0 while a slot is
 -- disabled, max is 0 for abilities without charges, and can_use_ability is
 -- independent of the charge count (free-use buffs, locked-while-active).
-return function(combat, grenade)
-    local ext = {slots = {combat_ability = combat, grenade_ability = grenade}}
+return function(combat, grenade, pocketable)
+    local ext = {slots = {combat_ability = combat, grenade_ability = grenade,
+        pocketable_ability = pocketable or {equipped = false}}}
     local function slot(self, ability_type) return assert(self.slots[ability_type], ability_type) end
     function ext:ability_is_equipped(t) return slot(self, t).equipped ~= false end
     function ext:ability_enabled(t) return slot(self, t).enabled ~= false end

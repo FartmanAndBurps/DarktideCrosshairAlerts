@@ -1,8 +1,8 @@
 # Darktide Crosshair Alerts
 
-Version **1.1.0** for the Darktide Mod Framework (DMF).
+Version **1.1.1** for the Darktide Mod Framework (DMF).
 
-Crosshair Alerts replaces ordinary reticles with a configurable dot and shows short, high-contrast alerts just below the centre of the screen. The alerts cover mission objectives, ammunition, toughness, dodges, ability and blitz charges, the Arbites dog command, and stimm expiration. Every alert has its own toggle in Mod Options.
+Crosshair Alerts replaces ordinary reticles with a configurable dot and shows short, high-contrast alerts just below the centre of the screen. The alerts cover mission objectives, ammunition, toughness, dodges, ability and blitz charges, the Arbites dog command, Cartel Stimm readiness and stimm expiration. Every alert has its own toggle in Mod Options.
 
 ## Requirements
 
@@ -27,25 +27,29 @@ One alert is shown at a time, in a single widget 60 UI units below screen centre
 | **TOUGHNESS** | Toughness drops below 25%. Rearms after recovering above 50%. | On, 2.5 s |
 | **BROKEN** | Toughness goes from a positive value to zero. | Off, 2.5 s |
 | **FULL** | Toughness reaches 100% after falling below the configured warning threshold. | Off, 1 s |
-| **DODGE** | The remaining effective dodge count drops to one with the same weapon. Rearms above one. | Off, 1 s |
-| **ABILITY READY** | The combat ability goes from no usable charge to one. | On, 2 s |
+| **DODGE** | The remaining effective dodge count drops to one with the same weapon. Rearms above one. | On, 1 s |
+| **ABILITY** | The combat ability goes from no usable charge to one. | On, 2 s |
 | **GRENADE +N** / **BLITZ +N** | Blitz charges increase. Large pools (more than four) alert only when refilled from empty. | On, 2 s |
-| **DOG READY** | The Arbites whistle (Remote Detonation) regains a charge from empty. | On, 2 s |
-| **STIM 3s** | An active stimm has your threshold (3 s) or less left. Once per injection, at most 2 s on screen. | On |
+| **DOG** | The Arbites whistle (Remote Detonation) regains a charge from empty. | On, 2 s |
+| **STIM** | Hive Scum's personal Cartel Stimm regains a usable charge. | On, 2 s |
+| **STIM 3s** | An injected combat stimm has your threshold (3 s) or less left. Once per injection, at most 2 s on screen. | On |
+| **STIM 3s** | The player's last active Stimm Supply benefits approach a known expiration. Normal fields require a local simulation. At most 2 s on screen. | Off |
 
-In descending priority, the order is TASK, BROKEN, TOUGHNESS, STIM, DODGE, RELOAD, AMMO LOW, ABILITY READY, DOG READY, GRENADE or BLITZ, then FULL. TASK, BROKEN, TOUGHNESS and STIM can interrupt ammunition alerts immediately. DODGE can interrupt AMMO LOW immediately and RELOAD after its first second. A blocked dodge warning is discarded. Ammunition alerts keep their one-second protection from other ammunition alerts.
+In descending priority, the order for waiting alerts is TASK, BROKEN, TOUGHNESS, STIM expiration, DODGE, RELOAD, AMMO LOW, ABILITY, STIM readiness, DOG, GRENADE or BLITZ, then FULL. A visible readiness notice finishes its display while another readiness notice waits. TASK, BROKEN, TOUGHNESS and STIM expiration can interrupt ammunition alerts immediately. DODGE can interrupt AMMO LOW immediately and RELOAD after its first second. A blocked dodge warning is discarded. Ammunition alerts keep their one-second protection from other ammunition alerts.
 
-With **Colour alerts by category** on (default), RELOAD is amber, AMMO LOW and BROKEN red, TOUGHNESS cyan, FULL blue, DODGE orange, ABILITY READY golden yellow, DOG READY lavender, STIM lime and GRENADE or BLITZ light grey. TASK and previews use **Notification colour** (default #FFF56B). With category colours off, every alert uses Notification colour. The colour tints the icon as well as the text.
+With **Colour alerts by category** on (default), RELOAD is amber, AMMO LOW and BROKEN red, TOUGHNESS cyan, FULL blue, DODGE orange, ABILITY golden yellow, DOG lavender, STIM lime and GRENADE or BLITZ light grey. TASK and previews use **Notification colour** (default #FFF56B). With category colours off, every alert uses Notification colour. The colour tints the icon as well as the text.
 
 ### How alerts behave
 
 - **Baselines.** Starting a mission, respawning, hot-joining, equipping a different weapon, changing an ability or changing a threshold records a silent baseline, so a value that is already low does not alert. The low and broken toughness warnings keep their baselines through disables, so a crossing during a disable can show on release.
 - **Ammunition.** Only the wielded ranged weapon counts, and only the clips in use. Reloading, or picking up enough ammunition to get back above the threshold, rearms the alert. Ammunition alerts wait while the ranged weapon is stowed: a crossing can wait up to 10 seconds of weapon-out time and appears when you draw the weapon again if it is still low. A reload keeps the last stable total, so a shot that crosses 25% as a reload starts warns once when the reload ends. A pending RELOAD waits while you reload and is cancelled if the reload refills the magazine.
-- **Abilities and blitz.** ABILITY READY follows the synced charge count, as the vanilla ability icon does; a paused cooldown or free-use buff doesn't count. Multi-charge abilities alert only on the empty-to-usable step. Gains in the same 100 ms sample combine, and a further gain while GRENADE +N is visible or waiting updates it (GRENADE +2). Smite and Chain Lightning have no charge count and never alert.
+- **Abilities and blitz.** ABILITY follows the synced charge count, as the vanilla ability icon does. A paused cooldown or free-use buff doesn't count. Multi-charge abilities alert only on the empty-to-usable step. Gains in the same 100 ms sample combine, and a further gain while GRENADE +N is visible or waiting updates it (GRENADE +2). Smite and Chain Lightning have no charge count and never alert.
+- **Cartel Stimm readiness.** STIM reads the personal pocketable ability's charge. A refill from empty, including a shortened cooldown, is announced once for the same configured duration as ABILITY and DOG (2 s by default). The first readable sample, equipment changes, respawning and returning to player control are silent. So is a charge that reappears within two seconds of use: online, a network correction can briefly show the spent charge again, and a real refill takes at least 15 seconds. With Practiced Deployment and both readiness toggles enabled, ABILITY takes precedence if both events are waiting. If STIM has already appeared, an ABILITY refill within 0.75 seconds of the stimm refill is suppressed while both charges are available. This covers the talent's half-second restore tick and normal sampling delay. The talent never restores the stimm, so a STIM refill after ABILITY counts as a separate event.
 - **Pickups are silent.** Your own grenade and ammunition-crate pickups don't show GRENADE +N: a read-only hook on the pickup interaction gives each pickup a two-second credit, and the next blitz gain within that time uses it. Ordinary ammunition clips count as blitz pickups only with talents that let ammunition refill the blitz (Zealot Throwing Knives). Another player's pickup doesn't affect yours.
-- **Waiting notices.** Ability and blitz notices rank above only FULL. They never interrupt a higher-ranked alert, but a new notice replaces FULL or a lower-ranked notice (ABILITY READY, then DOG READY, then GRENADE or BLITZ). Each can wait up to four seconds, at most one per alert. A waiting notice is dropped if it expires, its charge is spent or the ability is used again, its toggle is turned off, or the ability changes.
-- **Stimm.** STIM reads the running stimm buff, including Stimm Lab's extra duration and later extensions. Covered: the Hive Scum stimm and picked-up combat stimms (power, speed and ability). A stimm already inside the threshold when first seen (joining, respawning) stays silent. A STIM held back by TASK or toughness shows the real remaining time, and is dropped if the effect has ended.
-- **Toughness.** The low warning rearms above its configured rearm threshold, which is at least one percentage point above the warning threshold. BROKEN takes precedence when damage crosses both warning thresholds in one sample. FULL uses the warning threshold even with the low warning off. An already-low baseline is silent. FULL can wait for the HUD slot for up to two seconds from the first full-toughness sample and appears only at full toughness. Minor damage leaves that deadline in place. Being downed clears the recovery cycle, keeping the automatic refill on revival silent.
+- **Waiting notices.** Ability, Cartel Stimm readiness and blitz notices use the shared **Readiness and blitz duration**, and can wait for up to four seconds. ABILITY, STIM readiness and DOG each finish their configured display before another readiness notice can appear. For a waiting readiness notice, the four seconds start only when the visible one finishes or is interrupted, so it isn't lost at longer durations. TASK, toughness, stimm expiration, dodge and ammunition warnings can still interrupt readiness immediately. Pending notices compete in the priority order above, with at most one waiting notice per alert. A waiting notice is dropped if it expires, its charge is spent or the ability is used again, its toggle is turned off, or the ability changes. Cartel Stimm also drops a waiting notice if its slot becomes unreadable.
+- **Injected stimms.** STIM expiration reads the running stimm buff, including Stimm Lab's extra duration and later extensions. This covers the Hive Scum stimm and picked-up power, speed and ability stimms. A stimm already inside the threshold when first seen (joining, respawning) stays silent. A STIM held back by TASK or toughness shows the real remaining time, and is dropped if the effect has ended.
+- **Stimm Supply.** Every player class can receive the warning. Normal fields in a local simulation use the real field job's scheduled end, while the player's actual Supply buff is attached to that field. Leaving early removes that benefit and cancels the warning as soon as the buff is removed. Fast Acting Stimms starts a timed lingering effect when the recipient leaves or the field ends. STIM uses the actual lingering buff's timer, including the data synced to online clients. Overlapping Supply buffs use their latest known expiration, and an active Supply buff with an unknown end keeps the Supply warning silent. Renewal above the threshold can rearm a later expiration. Returning to an already-warned expiration or re-entering a field inside the warning window stays silent. Injection and Supply warnings within one second of the same expiration share a notice.
+- **Toughness.** TOUGHNESS and FULL follow the game's own toughness bar. Temporary golden toughness sits on top of a full bar, so using it up or losing it doesn't lower the percentage. Gaining it raises the percentage, and can rearm the warning or complete a FULL recovery. The low warning rearms above its configured rearm threshold, which is at least one percentage point above the warning threshold. BROKEN takes precedence when damage crosses both warning thresholds in one sample. FULL uses the warning threshold even with the low warning off. An already-low baseline is silent. FULL can wait for the HUD slot for up to two seconds from the first full-toughness sample and appears only at full toughness. Minor damage leaves that deadline in place. Being downed clears the recovery cycle, keeping the automatic refill on revival silent.
 - **Dodge.** The count uses Darktide's weapon and talent/buff allowance, spent consecutive dodges and reset rules. It floors the remaining allowance to a whole number, matching the vanilla dodge counter. A new weapon, unreadable state or return to player control starts a silent baseline. The alert is skipped if a more urgent alert occupies the slot at the crossing.
 
 ## Display modes and icons
@@ -58,13 +62,13 @@ With **Colour alerts by category** on (default), RELOAD is amber, AMMO LOW and B
 
 Timing, priorities, durations, colours, fade and pop are the same in every mode. DODGE and previews (TEST ALERT, TEST WARNING) stay text in every mode.
 
-The icons ship as transparent PNGs in `assets/icons/64` and `assets/icons/128`. TASK uses the objective icon, RELOAD the magazine, AMMO LOW low ammunition, TOUGHNESS the outlined shield, FULL the solid shield, BROKEN the broken shield, ABILITY READY the lightning bolt, GRENADE and BLITZ the grenade, DOG READY the dog command, and STIM the stimulant. The icon is 28 UI units at the default text size and scales with the text. The 128 px export is used when the icon is drawn larger than 64 screen pixels (for example at 4K).
+The icons ship as transparent PNGs in `assets/icons/64` and `assets/icons/128`. TASK uses the objective icon, RELOAD the magazine, AMMO LOW low ammunition, TOUGHNESS the outlined shield, FULL the solid shield, BROKEN the broken shield, ABILITY the lightning bolt, GRENADE and BLITZ the grenade, DOG the dog command, and STIM the stimulant. STIM readiness and expiration use the same icon in Icon only mode. The icon is 28 UI units at the default text size and scales with the text. The 128 px export is used when the icon is drawn larger than 64 screen pixels (for example at 4K).
 
 **Simple Assets is optional.** Icons need it to load the PNGs; it serves them to vanilla's texture loader. Without Simple Assets, while icons are still loading, or for any icon that failed to load, that alert shows its text exactly as in Text only. A missing 64 px or 128 px file falls back to the other size. A failed file is retried at most three times (5 and then 30 seconds apart). Loaded icons are kept across missions and released on a DMF reload, or at game exit before the game shuts down its texture loader.
 
 ## Mod Options
 
-Existing saved settings carry over, including DODGE and FULL choices from development builds. Both alerts start off on a fresh install or an upgrade from 1.0.0.
+Existing saved settings carry over, including the original stimm warning and its threshold, the shared readiness duration, and the DODGE, FULL and Cartel Stimm readiness choices. For settings without a saved value, DODGE and Cartel Stimm readiness default to on, and FULL and Stimm Supply expiration default to off. DMF saves every default when a version first loads, so 1.1.0 stored DODGE as off unless you turned it on, and it stays off after upgrading. The shared warning threshold stays accessible when either expiration toggle is off.
 
 | Group | Settings (default) |
 |---|---|
@@ -73,16 +77,16 @@ Existing saved settings carry over, including DODGE and FULL choices from develo
 | **Mission Alerts** | TASK (on) · Task text size (26) · Task duration (5 s) |
 | **Ammunition** | LOW MAG (on) · Low magazine threshold % (20) · Small magazine warning, rounds (1; 0 turns it off) · Low magazine duration (2.5 s) · LOW AMMO (on) · Low ammunition threshold % (25) · Low ammunition duration (2.5 s) |
 | **Toughness** | Warning threshold % (25, shared by TOUGHNESS and FULL) · Warn at low toughness (on) · Rearm above % (50) · Warn when toughness breaks (off) · Show full toughness recovery (off) |
-| **Dodge** | Warn at one effective dodge (off) |
-| **Abilities & Blitz** | Combat ability ready (on) · Blitz or grenade replenished (on) · Arbites dog command ready (on) · Ability and blitz duration (2 s) |
-| **Stimm** | Stimm expiration warning (on) · Warning threshold, seconds (3, 1–10) |
+| **Dodge** | Warn at one effective dodge (on) |
+| **Abilities & Blitz** | Combat ability ready (on) · Blitz or grenade replenished (on) · Arbites dog command ready (on) · Readiness and blitz duration (2 s) |
+| **Stimm** | Stimm expiration warning (on) · Stimm Supply expiration warning (off) · Warning threshold, seconds (3, 1–10) · Cartel Stimm ready (on) |
 | **Testing & Diagnostics** | Enable preview notifications (on) · Preview brief notification (key, unbound) · Brief preview duration (2 s) · on-demand magazine, ammunition supply, toughness and ability diagnostics (off) |
 
 ## Install
 
 You need a working Darktide Mod Loader and DMF. Close Darktide first.
 
-1. Extract `DarktideCrosshairAlerts-1.1.0.zip` into the game's `mods` folder, so that `mods/DarktideCrosshairAlerts/DarktideCrosshairAlerts.mod` exists. A mod manager that installs Darktide mods into `mods` does the same.
+1. Extract `DarktideCrosshairAlerts-1.1.1.zip` into the game's `mods` folder, so that `mods/DarktideCrosshairAlerts/DarktideCrosshairAlerts.mod` exists. A mod manager that installs Darktide mods into `mods` does the same.
 2. Add the line `DarktideCrosshairAlerts` to `mods/mod_load_order.txt`, after `dmf` if it is listed.
 3. Start the game and open **Mod Options → Crosshair Alerts**.
 
@@ -98,7 +102,7 @@ Fresh install:
 (
   set -e
   game_dir="/run/media/$USER/Games/SteamLibrary/steamapps/common/Warhammer 40,000 DARKTIDE"
-  archive="$HOME/Downloads/DarktideCrosshairAlerts-1.1.0.zip"
+  archive="$HOME/Downloads/DarktideCrosshairAlerts-1.1.1.zip"
   mod_dir="$game_dir/mods/DarktideCrosshairAlerts"
   load_order="$game_dir/mods/mod_load_order.txt"
 
@@ -118,13 +122,13 @@ Fresh install:
 
 ### Upgrade
 
-Replace the `mods/DarktideCrosshairAlerts` folder with the new one while the game is closed. Saved settings, the load order, Simple Assets and DMF stay in place, and no files need deleting. (From a 0.8.x or earlier development build, also delete `scripts/mods/DarktideCrosshairAlerts/alert_symbols.lua`.) Restart the game to release the previous build's icon textures. Enable **Warn at one effective dodge** under **Dodge** and **Show full toughness recovery** under **Toughness** in Mod Options if you want either alert. FULL uses the existing toughness warning threshold. The script below backs up the installed mod folder outside the game before replacing its files.
+Replace the `mods/DarktideCrosshairAlerts` folder with the new one while the game is closed. Saved settings, the load order, Simple Assets and DMF stay in place, and no files need deleting. (From a 0.8.x or earlier development build, also delete `scripts/mods/DarktideCrosshairAlerts/alert_symbols.lua`.) Restart the game to release the previous build's icon textures. Upgrading from 1.1.0 leaves DODGE off unless you had enabled it: turn on **Warn at one effective dodge** under **Dodge** in Mod Options if you want it. **Cartel Stimm ready** under **Stimm** starts on unless a development build saved it off. **Stimm Supply expiration warning** starts off and is enabled separately. The script below backs up the installed mod folder outside the game before replacing its files.
 
 ```bash
 (
   set -e
   game_dir="/run/media/$USER/Games/SteamLibrary/steamapps/common/Warhammer 40,000 DARKTIDE"
-  archive="$HOME/Downloads/DarktideCrosshairAlerts-1.1.0.zip"
+  archive="$HOME/Downloads/DarktideCrosshairAlerts-1.1.1.zip"
   mod_dir="$game_dir/mods/DarktideCrosshairAlerts"
 
   unzip -tq "$archive"
@@ -151,19 +155,30 @@ Replace the `mods/DarktideCrosshairAlerts` folder with the new one while the gam
 - **Sampling.** Alerts sample game state every 100 ms. A very short decoder interruption, a dodge count that skips one between samples, or a toughness crossing that reverses between samples can be missed.
 - **Inferred firing.** RELOAD treats a magazine decrease outside reload and wield actions as a shot. Unusual weapon actions that move rounds may need representative testing.
 - **Blitz pickups.** Pickups are matched to blitz gains by time (two-second credits), because the refill happens on the server. A talent regeneration that lands within a pickup's two seconds is silent, and in rare timing the regeneration may use the credit so the refill shows instead.
-- **Not covered.** Stimm Supply fields and the corruption-healing stimm have no shared stimm timer and never show STIM. Ordinary dog targeting has no client-visible cooldown, so only the whistle charge shows DOG READY.
+- **Stimm Supply in online missions.** Game scripts 1.14.3 (15 December 2026) give normal Supply buffs no duration. The server removes them when the player leaves the field or its job ends. Remote crate units lack the proximity job and the buff-add RPC lacks its expiry. An advance warning is therefore unavailable for normal Supply in an online mission, including for the crate's owner. A local simulation has the actual job and recipient buff data. Fast Acting Stimms adds extra duration and resets the buff start time at the start of its linger, which the server syncs to the recipient. The mod uses those real values. A countdown first received inside the threshold stays silent.
+- **Practiced Deployment.** The pairing window is 0.75 seconds for the 0.5-second server talent tick and HUD sampling. A larger client sync delay can still produce separate notices.
+- **Other effects.** The corruption-healing stimm has no shared stimm timer. Ordinary dog targeting has no client-visible cooldown, so only the whistle charge shows DOG.
 - **Mod reload.** A full DMF reload during an existing decoder stall can report that stall as new. Upgrading from 0.9.4 or earlier without restarting the game keeps that build's icon references until the game exits.
 - **Icons.** If a vanilla texture request raises an error after it has been counted, that one icon file keeps one loader reference until the game exits; other icons are unaffected.
 
 ## Development and testing
 
-Run `luajit tests/test_mod.lua` (or `lua5.1 tests/test_mod.lua`) from the repository root. The offline suite drives the mod entry point, hooks, HUD drawing, alert timelines and priorities, all three display modes, and the icon texture lifecycle against game, DMF and Simple Assets stand-ins modelled on the vanilla sources. Releases are also checked in game.
+Run `luajit tests/test_mod.lua` (or `lua5.1 tests/test_mod.lua`) from the repository root. The offline suite drives the mod entry point, hooks, HUD drawing, alert timelines and priorities, all three display modes, and the icon texture lifecycle against game, DMF and Simple Assets stand-ins modelled on the vanilla sources. It includes Cartel Stimm charge transitions and Practiced Deployment, local field-recipient mappings, synced lingering buff timers, overlapping effects and stale expiration notices. It also covers readiness notices waiting behind each other at every configurable duration, network corrections just after a stimm is used, and golden toughness being gained, depleted and lost. Releases are also checked in game.
 
 The `DarktideCrosshairAlerts` folder is the mod as shipped, including its copy of `LICENSE`; release ZIPs contain only that folder.
 
 ### Fedora in-game checks
 
-Enable DODGE and FULL in Mod Options before testing them.
+For 1.1.1, confirm Cartel Stimm readiness is enabled and enable the optional Supply warning separately under Mod Options → Stimm.
+
+1. On Hive Scum, use the personal Cartel Stimm and verify exactly one lime STIM for two seconds at the default duration when its charge returns, and none when it is used, including online. Choose another **Readiness and blitz duration** and confirm STIM, ABILITY and DOG use it. Include both natural and talent-assisted refills. Joining, respawning and enabling the option with a ready stimm should be silent. Confirm blitz gains still show their counts.
+2. With Stimm Supply and Practiced Deployment, spend both charges and let the personal Stimm refill. Check near-simultaneous ABILITY and STIM readiness produces one notice. Repeat with each readiness option switched off independently. Without the talent, stagger STIM and ABILITY refills and confirm the first visible notice completes its duration, then the valid waiting notice shows. Repeat with **Readiness and blitz duration** at 6 seconds, and check that using the waiting ability or stimm before its turn cancels its notice. Repeat on Arbites with DOG and ABILITY. Verify TASK, toughness, STIM expiration, DODGE and ammunition warnings can still interrupt readiness.
+3. In a local simulation (such as the Psykhanium), stay in a normal Supply field and check for STIM at the configured threshold before its benefit ends. Walk out early, return near the end, and stand near a crate without receiving its buff. Only the verified active recipient effect should warn.
+4. In online co-op, normal Supply should remain silent. With Fast Acting Stimms, stay until the crate expires and confirm that STIM counts down the actual lingering buff. Repeat by leaving early, re-entering before the linger ends, and leaving again. Try a non-Hive Scum recipient, overlapping fields and a personal or picked-up stimm. Enable and disable Supply and injection warnings separately and vary the shared threshold.
+5. Check STIM expiration delayed by TASK or toughness still shows the real time left, or disappears if the benefit ends or is renewed. Check all three display modes, category colours off and the text-only fallback without Simple Assets.
+6. With FULL enabled, gain golden toughness from a Veteran shout talent or Zealot relic, your own or a teammate's. TOUGHNESS should appear only when the game's toughness bar drops below the threshold, and stay silent while golden toughness is used up or expires. After a genuine low warning, FULL should appear once when the bar fills.
+
+For the 1.1.0 regression checks, confirm DODGE is enabled and enable FULL in Mod Options before testing them.
 
 1. In the Psykhanium, enable the vanilla dodge counter. Check that DODGE appears once as the counter drops to one remaining bar, then repeat after all bars refill. Try a melee weapon and a ranged weapon with different dodge limits, and include a dodge into a slide.
 2. Spend dodges, then quickly switch to a weapon whose smaller limit leaves one remaining. Verify the switch is silent. Also check mission loading, joining a mission in progress, respawning and enabling the toggle while at one.
@@ -174,6 +189,11 @@ Enable DODGE and FULL in Mod Options before testing them.
 
 ## Version history
 
+- **1.1.1** adds Cartel Stimm readiness and optional Stimm Supply expiration alerts, shortens the ABILITY and DOG labels, gives readiness notices a shared duration and their full time on screen, turns DODGE on by default, and measures TOUGHNESS and FULL against the game's own toughness bar.
+- **1.1.1-dev.4** measures TOUGHNESS and FULL against the game's own toughness bar. Golden toughness no longer triggers an early low warning or delays FULL.
+- **1.1.1-dev.3** stops a network correction just after using the Cartel Stimm from showing a false STIM readiness notice.
+- **1.1.1-dev.2** keeps a readiness notice waiting behind another one at durations above four seconds, treats a STIM refill after ABILITY as a separate event with Practiced Deployment, and corrects the DODGE upgrade guidance for 1.1.0 users.
+- **1.1.1-dev** shortens ABILITY and DOG, enables DODGE and Cartel Stimm readiness by default, and gives readiness notices a shared duration and protection against interruption by each other. Adds optional Stimm Supply expiration and uses the synced lingering buff timer for Fast Acting Stimms. Normal Supply expiration can be detected in a local simulation.
 - **1.1.0** adds the optional DODGE and FULL alerts and fixes icon texture cleanup on shutdown.
 - **1.1.0-dev.4** releases icon textures at game exit before the game shuts down its texture loader, so the exit log no longer reports them as still loaded. README corrections.
 - **1.1.0-dev.3** clears FULL on knockdown, limits its wait to two seconds, and protects RELOAD's first second from DODGE.
@@ -197,13 +217,16 @@ The license covers the mod's code and its ten HUD icons, which were made for thi
 
 ## References
 
-Game script references use the decompiled Darktide 1.14.2 snapshot. [Source revision](https://github.com/Aussiemon/Darktide-Source-Code/commit/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6)
+Game script references use the decompiled Darktide 1.14.3 snapshot (15 December 2026). The patch since 1.14.2 changed no alert-related script paths used by 1.1.0. [Source revision](https://github.com/Aussiemon/Darktide-Source-Code/commit/185d23f0469d9e90bf3db0f91dae99052ff35935)
 
-- [Player toughness extension](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/toughness/player_unit_toughness_extension.lua) · [Knockdown and revival](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/character_state_machine/character_states/player_character_state_knocked_down.lua#L63-L163) · [HUD player extensions](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/managers/ui/ui_hud.lua)
-- [Effective dodge count and reset](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/character_state_machine/character_states/utilities/dodge.lua#L254-L277) · [Dodge cost and diminishing returns](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/character_state_machine/character_states/player_character_state_dodging.lua)
-- [Vanilla dodge counter rounding](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/ui/hud/elements/dodge_counter/hud_element_dodge_counter.lua#L140-L186)
-- [Decoder device system](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/decoder_device/decoder_device_system.lua) · [Decoder extension](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/extension_systems/decoder_device/decoder_device_extension.lua)
-- [Ammo utility](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/utilities/ammo.lua) · [Vanilla weapon HUD](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/ui/hud/elements/player_weapon/hud_element_player_weapon.lua)
-- [Vanilla crosshair](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/ui/hud/elements/crosshair/hud_element_crosshair.lua) · [Centre dot and hit indicators](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/ui/utilities/crosshair.lua)
-- [URL texture loader](https://github.com/Aussiemon/Darktide-Source-Code/blob/7c17251399b5e40804a747b28cdd2fbb2a5fe6b6/scripts/managers/url_loader/url_loader_manager.lua) · [Simple Assets source](https://github.com/deluxghost/darktide-mods/tree/main/SimpleAssets)
+- [Cartel Stimm pocketable ability](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/settings/ability/player_abilities/abilities/broker_abilities.lua#L132-L179) · [Synced ability charges](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/ability/player_unit_ability_extension.lua#L746-L939) · [Practiced Deployment interval](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/settings/buff/archetype_buff_templates/broker_buff_templates.lua#L3821-L3863)
+- [Untimed Stimm Supply variants](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/settings/buff/broker_buff_utils.lua#L14-L36) · [Field job, recipient application and linger lifecycle](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/proximity/side_relation_gameplay_logic/proximity_broker_stimm_field.lua) · [Local and husk crate setup](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/unit_templates/broker_stimm_field_crate_deployable_unit_template.lua)
+- [Linger duration and start time](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/buff/player_unit_buff_extension.lua#L566-L593) · [Remote recipient timer synchronization](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/buff/player_unit_buff_extension.lua#L175-L207) · [Buff duration and progress](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/buff/buffs/buff.lua#L579-L647) · [Buff add and timer RPCs](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/buff/buff_extension_base.lua#L1468-L1566)
+- [Vanilla toughness bar](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/ui/hud/elements/player_panel_base/hud_element_player_panel_base.lua#L460-L482) · [Player toughness extension](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/toughness/player_unit_toughness_extension.lua) · [Knockdown and revival](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/character_state_machine/character_states/player_character_state_knocked_down.lua#L63-L163) · [HUD player extensions](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/managers/ui/ui_hud.lua)
+- [Effective dodge count and reset](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/character_state_machine/character_states/utilities/dodge.lua#L254-L277) · [Dodge cost and diminishing returns](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/character_state_machine/character_states/player_character_state_dodging.lua)
+- [Vanilla dodge counter rounding](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/ui/hud/elements/dodge_counter/hud_element_dodge_counter.lua#L140-L186)
+- [Decoder device system](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/decoder_device/decoder_device_system.lua) · [Decoder extension](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/extension_systems/decoder_device/decoder_device_extension.lua)
+- [Ammo utility](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/utilities/ammo.lua) · [Vanilla weapon HUD](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/ui/hud/elements/player_weapon/hud_element_player_weapon.lua)
+- [Vanilla crosshair](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/ui/hud/elements/crosshair/hud_element_crosshair.lua) · [Centre dot and hit indicators](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/ui/utilities/crosshair.lua)
+- [URL texture loader](https://github.com/Aussiemon/Darktide-Source-Code/blob/185d23f0469d9e90bf3db0f91dae99052ff35935/scripts/managers/url_loader/url_loader_manager.lua) · [Simple Assets source](https://github.com/deluxghost/darktide-mods/tree/main/SimpleAssets)
 - [DMF mod layout](https://github.com/Darktide-Mod-Framework/Darktide-Mod-Framework/wiki/Creating-Mods) · [Hooks](https://github.com/Darktide-Mod-Framework/Darktide-Mod-Framework/wiki/hooks) · [Custom HUD elements](https://github.com/Darktide-Mod-Framework/Darktide-Mod-Framework/wiki/hud-elements)

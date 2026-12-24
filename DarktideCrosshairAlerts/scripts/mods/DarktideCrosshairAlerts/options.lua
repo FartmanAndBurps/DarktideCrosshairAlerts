@@ -50,7 +50,7 @@ return {
                 { setting_id = "live_toughness_recovered", type = "checkbox", default_value = false },
             } },
             { setting_id = "group_dodge", type = "group", sub_widgets = {
-                { setting_id = "live_dodge", type = "checkbox", default_value = false },
+                { setting_id = "live_dodge", type = "checkbox", default_value = true },
             } },
             { setting_id = "group_abilities", type = "group", sub_widgets = {
                 { setting_id = "live_ability", type = "checkbox", default_value = true },
@@ -59,9 +59,10 @@ return {
                 { setting_id = "ability_alert_duration", type = "numeric", default_value = 2, range = {1, 6}, decimals_number = 1, step_size_value = 0.5 },
             } },
             { setting_id = "group_stimm", type = "group", sub_widgets = {
-                { setting_id = "live_stimm", type = "checkbox", default_value = true, sub_widgets = {
-                    { setting_id = "stimm_threshold", type = "numeric", default_value = 3, range = {1, 10} },
-                } },
+                { setting_id = "live_stimm", type = "checkbox", default_value = true },
+                { setting_id = "live_stimm_supply", type = "checkbox", default_value = false },
+                { setting_id = "stimm_threshold", type = "numeric", default_value = 3, range = {1, 10} },
+                { setting_id = "live_stimm_ready", type = "checkbox", default_value = true },
             } },
             { setting_id = "group_testing", type = "group", sub_widgets = {
                 { setting_id = "preview", type = "checkbox", default_value = true, sub_widgets = {

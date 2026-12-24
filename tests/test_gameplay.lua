@@ -367,6 +367,122 @@ assert(Gameplay.select(nil, "live_task", nil, nil, false, "live_broken") == "liv
 assert(Gameplay.select("live_toughness", nil, nil, nil, true, "live_broken") == "live_broken")
 print("PASS: toughness thresholds, recovery, depletion, independent toggles, capacity, and missing extension")
 
+-- 1.1.1-dev.4: percentages follow the vanilla bar, which draws golden toughness
+-- on top of the normal maximum instead of stretching the scale.
+do
+    local new_toughness = dofile("tests/toughness_stub.lua")
+    local function track(normal, options)
+        options = options or {}
+        local ext, state, t = new_toughness(normal), {}, 0
+        local function sample(expected, bar, what)
+            t = t + 0.1
+            local warning, recovered = Gameplay.toughness(state, ext, 25, 50, options.low ~= false, options.broken == true, true, t)
+            assert((warning or recovered) == expected, ("%s: expected %s, got %s at %.1f%%"):format(what or "sample",
+                tostring(expected), tostring(warning or recovered), state.percent or -1))
+            assert(not bar or math.abs(state.percent - bar) < 1e-6, ("%s: bar %s, got %s"):format(what or "sample", tostring(bar), tostring(state.percent)))
+            if recovered then
+                state.full_recovery_armed, state.full_recovery_until = false, nil -- The HUD consumes a shown FULL.
+            end
+        end
+        sample(nil, 100, "baseline")
+        return ext, sample, state
+    end
+
+    -- Gaining and depleting: a full bar stays full until the golden part is gone.
+    local ext, sample = track(100)
+    ext:set(75)
+    sample(nil, 100, "gain")
+    ext:hit(40); sample(nil, 100, "partly depleted")
+    ext:hit(35); sample(nil, 100, "exactly depleted")
+    ext:hit(60); sample(nil, 40, "40 of 100 left with a boosted maximum")
+    ext:hit(15); sample(nil, 25, "exactly the threshold")
+    ext:hit(1); sample("live_toughness", 24, "a genuine low warning with golden toughness active")
+    ext:hit(4); sample(nil, 20, "no repeat")
+
+    -- Losing: expiry never moves the bar, used up or not, and warnings carry on.
+    for _, damage in ipairs({0, 30, 75, 100, 134, 135, 149}) do
+        ext, sample = track(100)
+        ext:set(75); sample(nil, 100)
+        ext:hit(damage)
+        local bar = math.min(100, 175 - damage)
+        sample(nil, bar, "before expiry")
+        ext:set(0); sample(nil, bar, "expiry after " .. damage)
+        ext:hit(bar - 20); sample("live_toughness", 20, "low after expiry")
+    end
+    -- Stacks run out one step at a time.
+    ext, sample = track(100)
+    for stack = 1, 5 do ext:set(15 * stack); sample(nil, 100) end
+    ext:hit(145)
+    for stack = 5, 0, -1 do ext:set(15 * stack); sample(nil, 30, "stack " .. stack) end
+
+    -- Gaining while low rearms only when the bar itself passes the rearm level.
+    ext, sample = track(100)
+    ext:hit(85); sample("live_toughness", 15)
+    ext:set(30); sample(nil, 45, "gain below the rearm level")
+    ext:hit(25); sample(nil, 20, "not rearmed")
+    ext, sample = track(100)
+    ext:hit(80); sample("live_toughness", 20)
+    ext:set(75); sample(nil, 95, "gain above the rearm level")
+    ext:hit(52); sample(nil, 43, "first hit after the gain")
+    ext:hit(20); sample("live_toughness", 23, "a second genuine low")
+
+    -- FULL follows the same bar: once, when it fills, and never on expiry.
+    ext, sample = track(100)
+    ext:hit(80); sample("live_toughness", 20)
+    ext:set(75); sample(nil, 95)
+    ext:set(100); sample("live_toughness_recovered", 100, "golden toughness fills the bar")
+    ext:hit(20); sample(nil, 100, "depleting it")
+    ext:set(0); sample(nil, 100, "losing it")
+    ext, sample = track(100, {low = false})
+    ext:set(75); sample(nil, 100)
+    ext:hit(135); sample(nil, 40, "a bar above the threshold doesn't arm FULL")
+    ext:restore(1); sample(nil, 100)
+    ext:hit(155); sample(nil, 20)
+    ext:set(0); sample(nil, 20)
+    ext:restore(1); sample("live_toughness_recovered", 100, "restored after expiry")
+
+    -- BROKEN means none left at all, whatever the host's rounding does.
+    for golden = 0, 200, 5 do -- Two teammates' bonuses can stack.
+        for _, normal in ipairs({75, 75 * 1.11, 80 * 1.07, 100 * 1.13, 125 * 1.15}) do
+            local state
+            ext, sample, state = track(normal, {broken = true})
+            ext:set(golden); sample(nil, 100)
+            ext:hit(ext:remaining_toughness() - 0.01); sample("live_toughness")
+            assert(state.percent > 0)
+            ext:hit(1); sample("live_broken", 0, "nothing left")
+        end
+    end
+
+    -- Every warning matches a crossing of the vanilla bar, and none is missed.
+    math.randomseed(11)
+    for _ = 1, 400 do
+        local state = {}
+        ext = new_toughness(({75, 80, 100, 125})[math.random(4)])
+        Gameplay.toughness(state, ext, 25, 50, true, false, false, 0)
+        local armed, warned = true, 0
+        for step = 1, 40 do
+            local action = math.random(4)
+            if action == 1 then ext:set(({0, 15, 75, 100})[math.random(4)])
+            elseif action == 2 then ext:restore(math.random() * 0.4)
+            else ext:hit(math.random(5, 45)) end
+            local bar = 100 * ext:current_toughness_percent_visual()
+            local expected = armed and bar < 25 and "live_toughness" or nil
+            armed = bar > 50 or armed and bar >= 25
+            local warning = Gameplay.toughness(state, ext, 25, 50, true, false, false, step / 10)
+            assert(warning == expected, ("random step %d: bar %.1f%%, expected %s, got %s"):format(step, bar,
+                tostring(expected), tostring(warning)))
+        end
+    end
+
+    -- Unusable bar values are a silent baseline, like any other unreadable sample.
+    ext, sample = track(100)
+    ext.current_toughness_percent_visual = function() return 0 / 0 end
+    ext:hit(90); sample()
+    ext.current_toughness_percent_visual = function() error("unavailable") end
+    sample()
+    print("PASS: golden toughness: gained, depleted, expired and stacked; TOUGHNESS, FULL and BROKEN follow the vanilla bar")
+end
+
 -- Combat ability readiness, blitz charges and the Arbites dog command.
 local new_ability_extension = dofile("tests/ability_stub.lua")
 local ability_state = {}
@@ -502,7 +618,87 @@ assert(Gameplay.select("live_ability", "live_task", nil, nil, false, nil, "live_
 assert(Gameplay.select("live_blitz", nil, nil, nil, false, nil, "live_ability") == "live_ability")
 assert(Gameplay.select("live_ability", nil, nil, nil, false, nil, "live_blitz") == nil)
 assert(Gameplay.select("live_ability", nil, nil, nil, false, "live_toughness", "live_dog") == "live_toughness")
+-- A visible readiness alert finishes its duration against other readiness
+-- events. Every higher-priority warning still interrupts immediately.
+local readiness_keys = {"live_ability", "live_stimm_ready", "live_dog"}
+for _, current in ipairs(readiness_keys) do
+    for _, incoming in ipairs(readiness_keys) do
+        assert(Gameplay.select(current, nil, nil, nil, false, nil, incoming) == nil,
+            current .. " interrupted by " .. incoming)
+    end
+    assert(Gameplay.select(current, "live_task", nil, nil, false) == "live_task")
+    assert(Gameplay.select(current, nil, nil, nil, false, "live_broken") == "live_broken")
+    assert(Gameplay.select(current, nil, nil, nil, false, "live_toughness") == "live_toughness")
+    assert(Gameplay.select(current, nil, nil, nil, false, nil, nil, "live_stimm") == "live_stimm")
+    assert(Gameplay.select(current, nil, nil, nil, false, nil, nil, "live_stimm_supply") == "live_stimm_supply")
+    assert(Gameplay.select(current, nil, nil, nil, false, nil, nil, nil, "live_dodge") == "live_dodge")
+    assert(Gameplay.select(current, nil, "live_low_mag", nil, false) == "live_low_mag")
+    assert(Gameplay.select(current, nil, nil, "live_low_ammo", false) == "live_low_ammo")
+    assert(Gameplay.select("live_blitz", nil, nil, nil, false, nil, current) == current)
+    assert(Gameplay.select("live_toughness_recovered", nil, nil, nil, false, nil, current) == current)
+end
 print("PASS: ability readiness, pauses, multi-charge, blitz gains, Assail, Smite, dog command, baselines and priorities")
+
+do
+    local stimm = {name = "broker_ability_syringe", charges = 1, max = 1}
+    local extension = new_ability_extension(combat, grenade, stimm)
+    local state = {}
+    local function sample(expected, enabled)
+        local _, _, ready = Gameplay.abilities(state, extension, false, false, false, enabled ~= false)
+        assert(ready == expected, "Cartel Stimm: expected " .. tostring(expected) .. ", got " .. tostring(ready))
+    end
+    sample() -- A ready stimm at spawn is silent.
+    stimm.charges = 0
+    sample()
+    stimm.progress, stimm.paused, stimm.can_use = 1, true, true
+    sample() -- A free use or a paused cooldown with zero charges is not a refill.
+    stimm.charges = 1
+    sample("live_stimm_ready") -- Also covers a direct cooldown/resource restore.
+    sample()
+    stimm.max, stimm.charges = 2, 2
+    sample() -- Additional charges while already ready are silent.
+    stimm.charges = 0
+    sample()
+    stimm.enabled = false
+    sample()
+    stimm.enabled, stimm.charges = true, 1
+    sample() -- A disabled slot's reinitialisation is silent.
+    stimm.charges = 0
+    sample()
+    extension = nil
+    sample()
+    extension = new_ability_extension(combat, grenade, stimm)
+    stimm.charges = 1
+    sample() -- Missing/replaced extension or respawn is a silent baseline.
+    stimm.charges = 0
+    sample()
+    stimm.max = 0
+    sample()
+    stimm.charges, stimm.max = 1, 1
+    sample() -- An incompletely initialised slot is not a usable baseline.
+    stimm.charges = 0
+    sample()
+    stimm.equipped = false
+    sample()
+    stimm.equipped, stimm.charges = true, 1
+    sample()
+    stimm.name, stimm.charges = "other_pocketable_ability", 0
+    sample()
+    stimm.charges = 1
+    sample() -- The pocketable slot is also used by other abilities.
+    stimm.name = "broker_ability_syringe"
+    sample()
+    stimm.charges = 0
+    sample(nil, false)
+    stimm.charges = 1
+    sample(nil, false)
+    sample() -- Enabling the toggle cannot replay a readiness event.
+    stimm.charges = 0
+    sample()
+    stimm.charges = 1
+    sample("live_stimm_ready")
+    print("PASS: Cartel Stimm charge transitions, cooldown restores, toggle, equipped identity, initialisation and respawn baselines")
+end
 
 -- 0.6.0: peril and heat are gone; TASK still outranks everything that remains.
 assert(Gameplay.peril_heat == nil and Gameplay.acknowledge_heat == nil)
@@ -680,6 +876,161 @@ do
 end
 
 do
+    local buffs = dofile("tests/stimm_stub.lua")()
+    local templates = buffs.templates
+    local unit, state = {}, {}
+    local fields = {}
+    local host_manager = {system = function(_, name)
+        assert(name == "proximity_system")
+        return {unit_to_extension_map = function() return fields end}
+    end}
+    local function sample(t, expected, enabled, threshold)
+        buffs.now = t
+        for _, proximity in pairs(fields) do
+            local _, job = proximity:has_job()
+            job._current_t = t
+        end
+        local alert = Gameplay.stimm_supply(state, buffs, threshold or 3, enabled ~= false, unit, host_manager)
+        assert(alert == expected, ("Supply %.1f: expected %s, got %s (remaining %s)"):format(t,
+            tostring(expected), tostring(alert), tostring(state.remaining)))
+    end
+    -- Normal online field buffs have no duration. A visible crate or a stale
+    -- client-side job table cannot provide an authoritative recipient timer.
+    local field = buffs:add(templates.field)
+    local job, proximity = buffs:field_job(0, 27)
+    fields.crate = proximity
+    job:recipient(unit, field)
+    sample(0)
+    sample(24)
+    assert(state.remaining == nil)
+    sample(26.8)
+    buffs:remove(field)
+    sample(27)
+
+    -- Local host: require the exact active buff on this recipient and read the
+    -- job's real lifetime, independently of when the recipient joined it.
+    buffs._is_server = true
+    buffs.now = 31
+    field = buffs:add(templates.field)
+    local other = buffs:add(templates.field_power)
+    job, proximity = buffs:field_job(30, 27)
+    fields.crate = proximity
+    job:recipient({}, field, other)
+    sample(31)
+    assert(state.remaining == nil)
+    job:recipient(unit, other) -- One unassociated active buff prevents a misleading countdown.
+    sample(32)
+    assert(state.remaining == nil)
+    job:recipient(unit, field, other)
+    sample(33)
+    assert(state.remaining == 24)
+    sample(53.9)
+    sample(54, "live_stimm_supply")
+    sample(54.1)
+    -- Leave and re-enter the same normal field with new buff instances.
+    buffs:remove(field)
+    buffs:remove(other)
+    job:recipient(unit)
+    sample(55)
+    field = buffs:add(templates.field)
+    job:recipient(unit, field)
+    sample(55.2)
+    sample(56)
+    buffs:remove(field)
+    job:recipient(unit)
+    sample(57)
+
+    -- A Fast Acting field on the host has no known end of its benefits while
+    -- still attached. The actual linger starts on exit or crate destruction.
+    field = buffs:add(templates.field)
+    job, proximity = buffs:field_job(57, 5, 15)
+    fields.crate = proximity
+    job:recipient(unit, field)
+    sample(58)
+    sample(60)
+    assert(state.remaining == nil)
+    job:recipient(unit)
+    field:set_start_time(60)
+    field:add_duration(15)
+    sample(60.1)
+    sample(71.9)
+    sample(72, "live_stimm_supply")
+    buffs:remove(field)
+    sample(75)
+
+    -- The same linger is RPC-synced for a remote recipient of any class.
+    buffs._is_server = false
+    fields = {}
+    field = buffs:add(templates.field)
+    other = buffs:add(templates.field_speed)
+    buffs:add(templates.field_heal) -- Single-use healing never controls the lifetime.
+    buffs:add(templates.talent)
+    sample(76)
+    field:set_start_time(79)
+    other:set_start_time(79)
+    sample(79) -- The start-time RPC alone still gives no countdown.
+    field:add_duration(15)
+    other:add_duration(15.5)
+    sample(79.1)
+    sample(91) -- Only the first effect crosses; another effect lasts longer.
+    sample(91.5, "live_stimm_supply")
+    sample(92)
+    local overlap = buffs:add(templates.field_ability, 12)
+    sample(92.1) -- A new overlapping effect lifts the aggregate above threshold.
+    buffs:remove(overlap)
+    sample(92.2) -- The same expiry is exposed again, with no second notice.
+    field:set_start_time(79.4)
+    other:set_start_time(79.4)
+    sample(92.3) -- Small corrections are silent.
+    buffs:remove(field)
+    buffs:remove(other)
+    sample(95)
+
+    -- Re-entering a Fast Acting field replaces an old lingering instance with
+    -- an untimed instance. A fresh linger can start only after leaving again.
+    field = buffs:add(templates.field_power, 15)
+    sample(95.1)
+    sample(107, "live_stimm_supply")
+    buffs:remove(field)
+    field = buffs:add(templates.field_power)
+    sample(107.1)
+    assert(state.remaining == nil)
+    sample(108)
+    field:set_start_time(108)
+    field:add_duration(17)
+    sample(108.1)
+    sample(121.9)
+    sample(122, "live_stimm_supply") -- Only the new, genuinely later expiry warns.
+    sample(123)
+    buffs:remove(field)
+    sample(125)
+
+    -- Unknown ongoing effects mask a shorter timed effect, and a late first
+    -- readable timer within the threshold is silent.
+    field = buffs:add(templates.field, 15)
+    other = buffs:add(templates.field_ability)
+    sample(125.1)
+    sample(137)
+    buffs:remove(other)
+    sample(137.1)
+    assert(not state.armed)
+    buffs:remove(field)
+    sample(140)
+
+    field = buffs:add(templates.field, 15)
+    sample(141, nil, false)
+    sample(147, nil, true, 8) -- A threshold/toggle change baselines silently.
+    sample(148, nil, true, 3)
+    sample(152, "live_stimm_supply")
+    field.extra = math.huge
+    sample(152.1)
+    assert(not state.remaining)
+    assert(Gameplay.stimm_supply(state, nil, 3, true, unit, host_manager) == nil)
+    assert(Gameplay.priority.live_stimm_supply == Gameplay.priority.live_stimm)
+    print("PASS: Supply recipient mapping, local job clocks, synced lingering timers, overlapping effects, refresh/re-entry, invalid data and independent settings")
+end
+
+do
     local select = Gameplay.select
     local dodge, full = "live_dodge", "live_toughness_recovered"
     assert(select("live_low_mag", nil, nil, nil, true, nil, nil, nil, dodge, full) == nil, "DODGE displaced protected RELOAD")
@@ -696,17 +1047,18 @@ end
 -- Exercise the actual HUD with live alerts enabled and synthetic previews disabled.
 Managers = {state = {extension = manager}}
 mod.reset_icons(mod.new_simple_assets(), true) -- Timelines run with the approved icons loaded.
-assert(mod:get("live_toughness_recovered") == false and mod:get("live_dodge") == false)
+assert(mod:get("live_toughness_recovered") == false and mod:get("live_dodge") == true)
 mod:set_setting("live_toughness_recovered", true)
-mod:set_setting("live_dodge", true)
 mod:test_live_hud(a, map, components, slot)
 mod:test_ammo_timelines(a, map, components, slot, template)
 mod:test_ability_timeline(a, map, components, slot, template)
 mod:test_style_timeline(a, map, components, slot, template)
 mod:test_stimm_timeline(a, map, components, slot, template)
+mod:test_extended_stimms(a, map, components, slot, template)
 mod:test_icon_modes(a, map, components, slot, template)
 mod:test_audit_regressions(a, map, components, slot, template)
 mod:test_queue_accounting(a, map, components, slot, template)
+mod:test_readiness_waits(a, map, components, slot, template)
 mod:test_texture_lifecycle(a, map, components, slot, template)
 -- The same lifecycles and priorities in the other two display modes.
 for _, mode in ipairs({"text", "icon"}) do
@@ -714,8 +1066,10 @@ for _, mode in ipairs({"text", "icon"}) do
     mod:test_ammo_timelines(a, map, components, slot, template)
     mod:test_style_timeline(a, map, components, slot, template)
     mod:test_stimm_timeline(a, map, components, slot, template)
+    mod:test_extended_stimms(a, map, components, slot, template)
 end
 mod:set_setting("alert_display", "icon_text")
 print("PASS: ammo, styling and stimm timelines repeated in Text only and Icon only modes")
 mod.reset_icons(mod.new_simple_assets(), true)
 mod:test_defence_alerts(a, map)
+mod:test_golden_toughness(a, map, components, slot, template)

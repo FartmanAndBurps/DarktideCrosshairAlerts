@@ -7,11 +7,17 @@ local AlertHud = class("HudElementDarktideCrosshairAlerts", "HudElementBase")
 local pop_time, fade_out = 0.18, 0.18
 local default_color = {255, 255, 245, 107}
 local ammo_validity, ammo_minimum_visible = 10, 1
--- Ability and blitz notices wait at most this long behind a higher alert, in a
--- single slot, and are dropped if the resource is no longer available.
+-- Ability, blitz and Cartel Stimm readiness notices can wait behind a higher
+-- alert for this long while the resource remains available. For a readiness
+-- notice, this starts once a visible readiness notice has left the screen.
 local resource_validity = 4
-local resource_keys = {live_ability = true, live_dog = true, live_blitz = true}
-local fixed_durations = {live_toughness = 2.5, live_broken = 2.5, live_dodge = 1, live_toughness_recovered = 1}
+local resource_keys = {live_ability = true, live_dog = true, live_blitz = true, live_stimm_ready = true}
+local fixed_durations = {live_toughness = 2.5, live_broken = 2.5, live_dodge = 1,
+    live_toughness_recovered = 1}
+-- Practiced Deployment checks for a replenished stimm on a 0.5 s interval and
+-- then restores the combat ability. Allow for the two HUD samples. The talent
+-- never restores the stimm, so a STIM after ABILITY is an independent refill.
+local practiced_window = 0.75
 -- STIM shows for at most this long, and never past the effect's end.
 local stimm_display = 2
 -- A blitz gain this soon after the player's own grenade or ammo pickup is the pickup.
@@ -73,6 +79,7 @@ local palette = {
     live_blitz = {255, 215, 215, 215}, -- light grey
     live_stimm = {255, 170, 255, 80}, -- lime
 }
+local stimm_styles = {live_stimm_ready = true, live_stimm_supply = true}
 
 -- Approved icon artwork (icon_textures.lua), drawn like Simple Assets' demo and
 -- vanilla's emote wheel: the default UI material with the loaded texture as its
@@ -246,7 +253,9 @@ function AlertHud:reset_live_alerts()
     self._dodge_state = {}
     self._ability_state = {}
     self._stimm_state = {}
+    self._stimm_supply_state = {}
     self._stimm_pending = nil
+    self._last_stimm_warning, self._last_ready_notice = nil, nil
     self._task_pending = nil
     self._pickup_count, self._pickup_credits = nil, nil
     self._resource_queue = nil
@@ -274,7 +283,7 @@ local function alert_label(key)
         return mod:localize("alert_mag")
     elseif key == "live_low_ammo" then
         return mod:localize("alert_ammo")
-    elseif key == "live_stimm" then
+    elseif key == "live_stimm" or stimm_styles[key] then
         return mod:localize("alert_stimm_short")
     end
     return mod:localize(key)
@@ -284,7 +293,7 @@ local function resource_message(event)
     if event.key == "live_blitz" then
         return mod:localize(event.kind == "grenade" and "alert_grenade" or "alert_blitz", event.gain or 1)
     end
-    return mod:localize(event.key == "live_dog" and "alert_dog" or "alert_ability")
+    return alert_label(event.key)
 end
 
 local function pause_reserve(ammo, live, t, outcome)
@@ -303,7 +312,7 @@ end
 -- when it actually appears. An extension that rearms the warning (M2, 0.9.2)
 -- drops a waiting STIM: only a new crossing warns again. A STIM already on
 -- screen finishes its short display as before.
-function AlertHud:stimm_candidate(gameplay, buff_extension)
+function AlertHud:stimm_candidate(gameplay, buff_extension, unit, manager, t)
     local state = self._stimm_state
     local enabled = mod:get("live_stimm")
     if gameplay.stimm(state, buff_extension, mod:get("stimm_threshold"), enabled) then
@@ -319,7 +328,34 @@ function AlertHud:stimm_candidate(gameplay, buff_extension)
     if live and live.key == "live_stimm" and (not enabled or live.buff ~= state.buff) then
         self._live = nil
     end
-    return self._stimm_pending and "live_stimm"
+
+    local supply = self._stimm_supply_state
+    if gameplay.stimm_supply(supply, buff_extension, mod:get("stimm_threshold"),
+        mod:get("live_stimm_supply"), unit, manager) then
+        supply.pending = true
+    end
+    local supply_valid = supply.remaining and supply.remaining <= supply.threshold and not supply.armed
+    if not supply_valid then
+        supply.pending = nil
+        if live and live.key == "live_stimm_supply" then
+            self._live = nil
+        end
+    end
+
+    -- A recent warning for the other source satisfies a near-identical expiry.
+    -- Different expiry times can still warn independently.
+    local last = self._last_stimm_warning
+    if last then
+        local margin = gameplay.stimm_rearm_margin
+        if self._stimm_pending and last.key == "live_stimm_supply"
+            and math.abs(t + state.remaining - last.effect_end) <= margin then
+            self._stimm_pending = nil
+        elseif supply.pending and last.key == "live_stimm"
+            and math.abs(t + supply.remaining - last.effect_end) <= margin then
+            supply.pending = nil
+        end
+    end
+    return self._stimm_pending and "live_stimm" or supply.pending and "live_stimm_supply"
 end
 
 function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, ability_extension, buff_extension, weapon_extension)
@@ -401,13 +437,13 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
         self._live, live = nil, nil
     end
 
-    local stimm = self:stimm_candidate(gameplay, buff_extension)
+    local stimm = self:stimm_candidate(gameplay, buff_extension, unit, manager, t)
     live = self._live
     local current = live and live.key
     -- Recovery is informational and yields immediately to ammunition.
     local protected = live and not resource_keys[current] and current ~= "live_task"
         and current ~= "live_toughness_recovered" and t - live.started_at < ammo_minimum_visible
-    local resource = self:resource_candidate(gameplay, ability_extension, t)
+    local resource = self:resource_candidate(gameplay, ability_extension, buff_extension, t)
     -- A waiting RELOAD is held while the player is already reloading (M3, 0.9.2).
     -- It keeps its expiry; a reload that refills the magazine cancels it, and an
     -- interrupted one leaves it to show if it is still valid.
@@ -449,17 +485,25 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
         message = resource_message(pending)
         next_alert.message, next_alert.kind, next_alert.gain = message, pending.kind, pending.gain
         self:record_ability_decision(t, "shown " .. message)
+        if key == "live_stimm_ready" then
+            self._last_ready_notice = pending
+        end
     end
     if key == "live_task" then
         self._task_pending = nil
-    elseif key == "live_stimm" then
-        local stimm_state = self._stimm_state
+    elseif key == "live_stimm" or key == "live_stimm_supply" then
+        local stimm_state = key == "live_stimm" and self._stimm_state or self._stimm_supply_state
         local remaining = stimm_state.remaining
         next_alert.message = mod:localize("alert_stimm", math.max(1, math.ceil(remaining - 0.05)))
         next_alert.buff = stimm_state.buff
         next_alert.started_at = t
         next_alert.expires_at = t + math.min(stimm_display, remaining)
-        self._stimm_pending = nil
+        self._last_stimm_warning = {key = key, effect_end = t + remaining}
+        if key == "live_stimm" then
+            self._stimm_pending = nil
+        else
+            stimm_state.pending = nil
+        end
     end
     if key == "live_low_ammo" then
         warning.pending = false
@@ -549,6 +593,9 @@ end
 -- notice per alert key, with these invariants:
 --   * A notice is dropped only by its own validation (expiry, toggle, identity,
 --     spent charge) or by a validated notice of higher priority.
+--   * A readiness notice that can only wait for a visible readiness notice to
+--     finish doesn't use up its deadline meanwhile (1.1.1). The wait stays
+--     bounded by that single display plus the normal deadline.
 --   * A notice whose slot can't be read this sample is "held": it keeps its own
 --     deadline but neither evicts, nor is evicted by, any other notice, and it
 --     can't be shown. Once readable and valid it competes again.
@@ -557,18 +604,38 @@ end
 --   * Among validated notices only the highest priority survives (the original
 --     single-slot rule); it is the candidate returned for arbitration.
 -- Visible blitz notices still absorb further gains of the same kind.
-function AlertHud:resource_candidate(gameplay, extension, t)
+function AlertHud:resource_candidate(gameplay, extension, buff_extension, t)
     local state = self._ability_state
-    local ability_alert, blitz = gameplay.abilities(state, extension,
-        mod:get("live_ability"), mod:get("live_blitz"), mod:get("live_dog"))
+    local ability_alert, blitz, stimm_alert = gameplay.abilities(state, extension,
+        mod:get("live_ability"), mod:get("live_blitz"), mod:get("live_dog"), mod:get("live_stimm_ready"), t)
     blitz = self:account_pickups(gameplay, state, blitz, t)
+
+    -- If STIM was already displayed, suppress the ABILITY that Practiced
+    -- Deployment restores with it. When both are waiting, the existing queue
+    -- gives ABILITY precedence.
+    local last = self._last_ready_notice
+    if ability_alert and last and last.extension == extension
+        and t <= last.event_t + practiced_window
+        and state.combat_fresh and state.combat.ready and state.combat.name == "broker_ability_stimm_field"
+        and state.pocketable and state.pocketable.ready and buff_extension then
+        local ok, practiced = pcall(buff_extension.has_buff_using_buff_template, buff_extension,
+            "broker_ability_stimm_field_sub_3")
+        if ok and practiced then
+            ability_alert = nil
+            self:record_ability_decision(t, "ABILITY covered by STIM (Practiced Deployment)")
+        end
+    end
     local priority = gameplay.priority
     local live = self._live
+    local readiness = gameplay.readiness
     local queue = {}
     for _, notice in ipairs(self._resource_queue or {}) do
         local kept, held = self:check_resource(notice, t)
         if kept then
             kept.held = held or nil
+            if not held and live and readiness[live.key] and readiness[kept.key] then
+                kept.until_t = t + resource_validity
+            end
             queue[#queue + 1] = kept
         end
     end
@@ -608,7 +675,7 @@ function AlertHud:resource_candidate(gameplay, extension, t)
             end
         end
         local notice = {key = event.key, kind = event.kind, gain = event.gain, name = event.name,
-            charges = event.charges, extension = state.extension, until_t = t + resource_validity}
+            charges = event.charges, extension = state.extension, event_t = t, until_t = t + resource_validity}
         queue[#queue + 1] = notice
         self:record_ability_decision(t, "queued " .. resource_message(notice))
         drop_lower(notice)
@@ -616,6 +683,9 @@ function AlertHud:resource_candidate(gameplay, extension, t)
     if ability_alert then
         -- Bound to the equipped ability's identity (0.9.3).
         offer({key = ability_alert, name = state.combat.name})
+    end
+    if stimm_alert then
+        offer({key = stimm_alert, name = state.pocketable.name})
     end
     if blitz then
         offer(blitz)
@@ -699,6 +769,10 @@ function AlertHud:check_resource(pending, t)
             reason = "ability changed"
         elseif not state.combat.ready then
             reason = "ability no longer ready"
+        end
+    elseif pending.key == "live_stimm_ready" then
+        if not state.pocketable or state.pocketable.name ~= pending.name or not state.pocketable.ready then
+            reason = "Cartel Stimm no longer ready or unavailable"
         end
     elseif not state.grenade_fresh then
         held = true
@@ -789,6 +863,7 @@ function AlertHud:ability_diagnostics()
     return mod:localize("ability_sample",
         describe_slot(extension, "combat_ability", state.combat, state.combat_status),
         describe_slot(extension, "grenade_ability", state.grenade, state.blitz_status),
+        describe_slot(extension, "pocketable_ability", state.pocketable, state.pocketable and "charge count" or "unavailable"),
         #waiting > 0 and table.concat(waiting, ", ") or "none",
         decision), recent
 end
@@ -808,8 +883,8 @@ function AlertHud:toughness_diagnostics()
     end
     local extension = state.extension
     local vanilla_ok, vanilla = false, nil
-    if extension and type(extension.current_toughness_percent) == "function" then
-        vanilla_ok, vanilla = pcall(extension.current_toughness_percent, extension)
+    if extension and type(extension.current_toughness_percent_visual) == "function" then
+        vanilla_ok, vanilla = pcall(extension.current_toughness_percent_visual, extension)
     end
     local vanilla_text = vanilla_ok and type(vanilla) == "number" and string.format("%.1f%%", vanilla * 100) or "n/a"
     local full_recovery = state.full_recovery_armed == nil and "off"
@@ -874,7 +949,11 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
         self:clear_preview()
         self._live = nil
         self._dodge_state.remaining = nil
-        -- Keep baselines while the same unit is netted, pounced or downed, so
+        -- The optional Cartel Stimm notice requires continuous player control.
+        self._ability_state.pocketable = nil
+        self._last_ready_notice = nil
+        self:take_resource("live_stimm_ready")
+        -- Keep the existing low-value baselines while the unit is netted, pounced or downed, so
         -- recovering from a disable doesn't silently re-baseline low values.
         local parent = self._parent
         local current = mod:is_enabled() and parent and parent.player_unit and parent:player_unit()
@@ -939,7 +1018,8 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
     local pop = 1 + 0.25 * math.max(0, 1 - (t - preview.started_at) / pop_time)
     local font_size = math.floor(base_size * pop + 0.5)
     widget.style.label.font_size = font_size
-    local color = mod:get("category_colors") ~= false and palette[preview.key]
+    local style_key = stimm_styles[preview.key] and "live_stimm" or preview.key
+    local color = mod:get("category_colors") ~= false and palette[style_key]
         or mod:get("alert_color") or default_color
     local text_color = widget.style.label.text_color
     text_color[1] = math.floor(opacity * 255 + 0.5)
@@ -949,7 +1029,7 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
         outline.text_color[1] = text_color[1]
     end
     text_color[2], text_color[3], text_color[4] = color[2], color[3], color[4]
-    layout(widget, preview.key, preview.message, font_size, opacity, color, ui_renderer)
+    layout(widget, style_key, preview.message, font_size, opacity, color, ui_renderer)
     self:set_scenegraph_position("alert", 0, mod:get("alert_offset"), 5)
     AlertHud.super.draw(self, dt, t, ui_renderer, render_settings, input_service)
 end

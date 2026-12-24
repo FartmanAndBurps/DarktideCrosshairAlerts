@@ -102,12 +102,14 @@ local localization_args = {
     toughness_sample = {37.5, 150, 25, "25.0%", 25, 50, "armed", 0, "armed", "no alert yet", "off"},
     toughness_no_sample = {"no active HUD"},
     ability_no_sample = {"no active HUD"},
-    ability_sample = {"combat", "grenade", "none", "no alert yet"},
+    ability_sample = {"combat", "grenade", "stimm", "none", "no alert yet"},
     alert_grenade = {2},
     alert_blitz = {1},
     alert_stimm = {3},
 }
-assert(mod:localize("alert_grenade", 2) == "GRENADE +2" and mod:localize("alert_ability") == "ABILITY READY")
+assert(mod:localize("alert_grenade", 2) == "GRENADE +2" and mod:localize("alert_blitz", 2) == "BLITZ +2")
+assert(mod:localize("alert_ability") == "ABILITY" and mod:localize("alert_dog") == "DOG")
+assert(mod:localize("live_ability") == "Combat ability ready" and mod:localize("live_dog") == "Arbites dog command ready")
 assert(mod:localize("reserve_sample", unpack(localization_args.reserve_sample)):find("total 7/50 (14.0%) | threshold 15% | mag 2/10 reserve 5/40", 1, true))
 assert(mod:localize("alert_mag") == "RELOAD" and mod:localize("alert_ammo") == "AMMO LOW" and not mod.strings.alert_mag_short)
 for key, translations in pairs(mod.strings) do
@@ -156,23 +158,25 @@ assert(settings.live_toughness and not settings.live_broken
 assert(options.live_broken.sub_widgets == nil and #options.live_toughness.sub_widgets == 1)
 assert(options.group_toughness.sub_widgets[1] == options.toughness_threshold)
 assert(options.group_toughness.sub_widgets[4] == options.live_toughness_recovered and settings.live_toughness_recovered == false)
-assert(options.group_dodge.sub_widgets[1] == options.live_dodge and settings.live_dodge == false)
+assert(options.group_dodge.sub_widgets[1] == options.live_dodge and settings.live_dodge == true)
 -- New 0.3.1 controls nest in their existing groups and default sensibly.
 assert(settings.mag_min_rounds == 1 and not settings.toughness_diagnostics)
 assert(options.live_low_mag.sub_widgets[2].setting_id == "mag_min_rounds")
 assert(options.group_testing.sub_widgets[4].setting_id == "toughness_diagnostics")
 -- 0.6.0: Peril & Heat is gone; Abilities & Blitz sits before Testing & Diagnostics.
 assert(data.options.widgets[7].setting_id == "group_abilities" and data.options.widgets[9].setting_id == "group_testing")
--- 0.7.0: a small Stimm group between Abilities & Blitz and Testing, with one toggle and its threshold.
-assert(data.options.widgets[8].setting_id == "group_stimm" and #options.group_stimm.sub_widgets == 1)
-assert(settings.live_stimm == true and settings.stimm_threshold == 3)
+-- The threshold is shared by both independently configurable expiration warnings.
+assert(data.options.widgets[8].setting_id == "group_stimm" and #options.group_stimm.sub_widgets == 4)
+assert(settings.live_stimm == true and settings.stimm_threshold == 3 and settings.live_stimm_supply == false
+    and settings.live_stimm_ready == true)
 -- 0.8.0: one display-mode dropdown under Appearance, Icon + text by default.
 assert(options.group_appearance.sub_widgets[5].setting_id == "alert_display" and settings.alert_display == "icon_text")
 assert(options.alert_display.type == "dropdown" and #options.alert_display.options == 3)
 for _, option in ipairs(options.alert_display.options) do
     assert(mod:localize(option.text) ~= option.text and (option.value == "text" or option.value == "icon" or option.value == "icon_text"))
 end
-assert(#options.live_stimm.sub_widgets == 1 and options.stimm_threshold.range[1] == 1 and options.stimm_threshold.range[2] == 10)
+assert(options.live_stimm.sub_widgets == nil and options.group_stimm.sub_widgets[3] == options.stimm_threshold
+    and options.stimm_threshold.range[1] == 1 and options.stimm_threshold.range[2] == 10)
 for _, removed in ipairs({"group_peril_heat", "live_peril", "peril_threshold", "live_overheat", "heat_threshold",
     "heat_diagnostics"}) do
     assert(not options[removed] and not mod.strings[removed], removed)
@@ -197,18 +201,42 @@ settings.heat_threshold, settings.heat_diagnostics = 85, true
 options = {}
 register_widgets(data.options.widgets, 0)
 assert(settings.dot_color == saved_color and settings.crosshair == false and settings.toughness_threshold == 30)
-assert(settings.live_toughness_recovered == false and settings.live_dodge == false)
+assert(settings.live_toughness_recovered == false and settings.live_dodge == true)
 
--- The existing keys preserve both enabled and disabled choices from development builds.
+-- The existing keys preserve saved choices independently, including v1.1.0's defaults.
 for _, dodge_enabled in ipairs({true, false}) do
-    settings.live_dodge, settings.live_toughness_recovered = dodge_enabled, not dodge_enabled
-    options = {}
-    register_widgets(data.options.widgets, 0)
-    assert(settings.live_dodge == dodge_enabled and settings.live_toughness_recovered == not dodge_enabled)
+    for _, full_enabled in ipairs({true, false}) do
+        settings.live_dodge, settings.live_toughness_recovered = dodge_enabled, full_enabled
+        options = {}
+        register_widgets(data.options.widgets, 0)
+        assert(settings.live_dodge == dodge_enabled and settings.live_toughness_recovered == full_enabled)
+    end
 end
-settings.live_toughness_recovered, settings.live_dodge = false, false
+settings.live_toughness_recovered, settings.live_dodge = false, true
 settings.crosshair, settings.toughness_threshold = true, 25
-print("PASS: nine native groups, optional alerts off on fresh installs and 1.0.0 upgrades, and saved settings preserved")
+-- Upgrading from 1.1.0 keeps the old Stimm/ability choices and threshold.
+settings.live_stimm, settings.stimm_threshold, settings.live_ability = false, 7, false
+settings.ability_alert_duration = 4.5
+settings.live_stimm_supply, settings.live_stimm_ready = nil, nil
+options = {}
+register_widgets(data.options.widgets, 0)
+assert(settings.live_stimm == false and settings.stimm_threshold == 7 and settings.live_ability == false
+    and settings.ability_alert_duration == 4.5)
+assert(settings.live_stimm_ready == true and settings.live_stimm_supply == false)
+-- An existing development build may have explicitly enabled or disabled either option.
+for _, stimm_ready in ipairs({true, false}) do
+    for _, supply_enabled in ipairs({true, false}) do
+        settings.live_stimm_ready, settings.live_stimm_supply = stimm_ready, supply_enabled
+        options = {}
+        register_widgets(data.options.widgets, 0)
+        assert(settings.live_stimm_ready == stimm_ready and settings.live_stimm_supply == supply_enabled)
+        assert(settings.ability_alert_duration == 4.5)
+    end
+end
+settings.live_stimm_ready, settings.live_stimm_supply = true, false
+settings.live_stimm, settings.stimm_threshold, settings.live_ability = true, 3, true
+settings.ability_alert_duration = 2
+print("PASS: nine native groups, fresh and upgrade defaults, and saved settings preserved")
 assert(settings.crosshair and settings.preview)
 assert(settings.dot_size == 6 and settings.dot_opacity == 100)
 assert(settings.alert_size == 23 and settings.task_size == 26 and settings.alert_offset == 60 and settings.alert_duration == 2)
@@ -591,8 +619,8 @@ end
 
 -- Rendering check for every drawn alert, in whichever display mode is set.
 local icon_prefixes = {{"TASK", "live_task"}, {"RELOAD", "live_low_mag"}, {"AMMO LOW", "live_low_ammo"},
-    {"FULL", "live_toughness_recovered"}, {"TOUGHNESS", "live_toughness"}, {"BROKEN", "live_broken"}, {"ABILITY READY", "live_ability"},
-    {"GRENADE +", "live_blitz"}, {"BLITZ +", "live_blitz"}, {"DOG READY", "live_dog"}, {"STIM ", "live_stimm"}}
+    {"FULL", "live_toughness_recovered"}, {"TOUGHNESS", "live_toughness"}, {"BROKEN", "live_broken"}, {"ABILITY", "live_ability"},
+    {"GRENADE +", "live_blitz"}, {"BLITZ +", "live_blitz"}, {"DOG", "live_dog"}, {"STIM", "live_stimm"}}
 function mod.icon_key_for(message)
     for _, entry in ipairs(icon_prefixes) do
         if message:sub(1, #entry[1]) == entry[1] then
@@ -1138,12 +1166,12 @@ function mod:test_ability_timeline(device, map, ammo_components, slot, template)
     combat.charges = 0
     frame(0.2)
     combat.charges = 1
-    frame(0.4, "ABILITY READY")
+    frame(0.4, "ABILITY")
     assert(math.abs(hud._live.expires_at - 2.4) < 1e-9) -- Uses the shared ability duration (2 s).
     grenade.charges = 1
-    frame(0.6, "ABILITY READY")
+    frame(0.6, "ABILITY")
     grenade.charges = 2
-    frame(0.8, "ABILITY READY") -- The grenade waits; it never interrupts.
+    frame(0.8, "ABILITY") -- The grenade waits; it never interrupts.
     frame(2.5, "GRENADE +1")
     grenade.charges = 3
     frame(2.7, "GRENADE +2") -- A further gain merges into the visible notice.
@@ -1167,11 +1195,11 @@ function mod:test_ability_timeline(device, map, ammo_components, slot, template)
     combat.charges = 1
     frame(8.4, "TASK")
     local snapshot = diagnostics()
-    assert(snapshot:find("queued ABILITY READY", 1, true) and snapshot:find("pending ABILITY READY", 1, true), snapshot)
+    assert(snapshot:find("queued ABILITY", 1, true) and snapshot:find("pending ABILITY", 1, true), snapshot)
     frame(12.5, "TASK")
     frame(13.1)
     local _, history = diagnostics()
-    assert(history:find("dropped ABILITY READY: expired behind higher alerts", 1, true), history)
+    assert(history:find("dropped ABILITY: expired behind higher alerts", 1, true), history)
     device.interrupted = false
     frame(13.2)
 
@@ -1184,7 +1212,7 @@ function mod:test_ability_timeline(device, map, ammo_components, slot, template)
     frame(14.0, "TOUGHNESS")
     combat.charges = 0
     frame(14.2, "TOUGHNESS")
-    assert(diagnostics():find("dropped ABILITY READY: ability no longer ready", 1, true))
+    assert(diagnostics():find("dropped ABILITY: ability no longer ready", 1, true))
     frame(16.2)
     toughness.remaining = 100
 
@@ -1193,7 +1221,7 @@ function mod:test_ability_timeline(device, map, ammo_components, slot, template)
     combat.charges = 1
     frame(16.4)
     disabled.is_disabled = false
-    frame(16.6, "ABILITY READY")
+    frame(16.6, "ABILITY")
     frame(18.7)
 
     -- Respawn: a new unit baselines silently whatever the counts are.
@@ -1201,31 +1229,40 @@ function mod:test_ability_timeline(device, map, ammo_components, slot, template)
     combat.charges, grenade.charges = 0, 1
     frame(18.8)
     combat.charges = 1
-    frame(19.0, "ABILITY READY")
+    frame(19.0, "ABILITY")
     frame(21.1)
 
-    -- Arbites whistle: DOG READY from empty, with its own toggle.
+    -- Arbites whistle: DOG from empty, with its own toggle.
     grenade.name, grenade.charges, grenade.max = "adamant_whistle", 2, 2
     frame(21.2) -- Changed blitz: silent baseline.
     grenade.charges = 0
     frame(21.4)
     grenade.charges = 1
-    frame(21.6, "DOG READY")
-    frame(23.7)
+    frame(21.6, "DOG")
+    assert(math.abs(hud._live.expires_at - 23.6) < 1e-9)
+    combat.charges = 0
+    frame(21.8, "DOG")
+    combat.charges = 1
+    frame(22, "DOG") -- A new ABILITY waits for the visible readiness notice to finish.
+    assert(hud._resource_queue[1].key == "live_ability")
+    frame(23.5, "DOG")
+    frame(23.7, "ABILITY")
+    assert(math.abs(hud._live.expires_at - 25.7) < 1e-9)
+    frame(25.8)
     settings.live_dog = false
     grenade.charges = 0
-    frame(23.8)
+    frame(26)
     grenade.charges = 1
-    frame(24.0)
+    frame(26.2)
     settings.live_dog = true
 
     -- No ability extension (or a game update removing it): no errors, no alerts.
     has_ability = false
     combat.charges = 0
-    frame(24.2)
+    frame(26.4)
     assert(diagnostics():find("ability extension unavailable", 1, true))
     has_ability = true
-    frame(24.4) -- Returning extension: same object, but nothing changed since its last good sample.
+    frame(26.6) -- Returning extension: same object, but nothing changed since its last good sample.
 
     hud:destroy()
     settings.ability_diagnostics = false
@@ -1414,6 +1451,347 @@ function mod:test_stimm_timeline(device, map, ammo_components, slot, template)
     print("PASS: STIM HUD timeline: once per cycle, Stimm Lab, TASK/toughness precedence, no outdated STIM, ammo interrupt, reinjection, extension, correction, toggle, disable, respawn, mission and missing data")
 end
 
+function mod:test_extended_stimms(device, map, ammo_components, slot, template)
+    local new_buffs = dofile("tests/stimm_stub.lua")
+    local buffs = new_buffs()
+    local combat = {name = "broker_ability_stimm_field", charges = 1, max = 1}
+    local pocketable = {name = "broker_ability_syringe", charges = 1, max = 1}
+    local ability = dofile("tests/ability_stub.lua")(combat,
+        {name = "broker_flash_grenade", charges = 3, max = 3}, pocketable)
+    local unit = {}
+    local data = {read_component = function(_, key) return ammo_components[key] or assert(components[key]) end}
+    local parent = {
+        player_unit = function() return unit end,
+        player_extensions = function()
+            return {unit = unit, unit_data = data, ability = ability, buff = buffs}
+        end,
+    }
+    local saved_manager = Managers.state.extension
+    local fields = {}
+    Managers.state.extension = {system = function(_, name)
+        if name == "proximity_system" then
+            return {unit_to_extension_map = function() return fields end}
+        end
+        return saved_manager:system(name)
+    end}
+    ammo_components.inventory.wielded_slot, ammo_components.weapon_action.slot_name = "slot_secondary", "slot_secondary"
+    ammo_components.weapon_action.template, ammo_components.weapon_action.current_action_name = template, "none"
+    slot.clips[1], slot.clips[2], slot.max_mag, slot.reserve, slot.max_reserve = 8, 0, 10, 80, 100
+    map.a, device.interrupted = device, false
+    local hud_class = dofile(self.hud.filename .. ".lua")
+    local hud = setmetatable({}, {__index = hud_class})
+    hud:init(parent, 0, 1)
+    -- A used stimm can't refill for at least 15 s. recharge() lets idle time pass
+    -- between a use and its refill without renumbering the timeline.
+    local offset = 0
+    local function recharge() offset = offset + 15 end
+    local function frame(t, expected, key)
+        t = t + offset
+        buffs.now = t
+        buffs:remove_finished()
+        for _, proximity in pairs(fields) do
+            local _, job = proximity:has_job()
+            job._current_t = t
+        end
+        local previous = hud.draws or 0
+        hud:draw(0, t)
+        local widget = hud._widgets_by_name.alert
+        local actual = hud.draws ~= previous and widget.content.message or nil
+        assert(actual == expected, ("%.2f in %s: expected %s, got %s"):format(t, settings.alert_display,
+            tostring(expected), tostring(actual)))
+        if actual then
+            self.check_icons(hud, actual)
+            assert(not key or hud._live.key == key, "incorrect alert source at " .. t)
+            if expected:sub(1, 4) == "STIM" then
+                local color = settings.category_colors and "170,255,80" or table.concat(settings.alert_color, ",", 2, 4)
+                assert(table.concat(widget.style.label.text_color, ",", 2, 4) == color)
+            end
+        end
+    end
+    local function both(charges)
+        combat.charges, pocketable.charges = charges, charges
+    end
+    local function inject(t, kind, extra)
+        buffs.now = t + offset
+        return buffs:add(buffs.templates[kind], extra)
+    end
+    local ready, supply = "live_stimm_ready", "live_stimm_supply"
+    assert(settings[ready] == true and settings[supply] == false and settings.ability_alert_duration == 2)
+    frame(0)
+    settings.ability_diagnostics = true
+    pocketable.charges = 0
+    frame(0.2)
+    recharge()
+    pocketable.charges = 1
+    frame(0.4, "STIM", ready)
+    assert(math.abs(hud._live.expires_at - offset - 2.4) < 1e-9, "shared two-second default")
+    assert(hud:ability_diagnostics():find("Cartel Stimm | broker_ability_syringe 1/1", 1, true))
+    settings.ability_diagnostics = false
+    frame(1.6, "STIM", ready)
+    frame(2.3, "STIM", ready)
+    frame(2.5)
+    settings[ready] = false
+    pocketable.charges = 0
+    frame(2.7)
+    pocketable.charges = 1
+    frame(2.9) -- The user's toggle still disables readiness alerts.
+    settings[ready] = true
+    frame(3.1)
+    settings.live_ability, settings.ability_alert_duration = false, 4
+    both(0)
+    frame(3.3)
+    recharge()
+    both(1)
+    frame(3.5, "STIM", ready)
+    assert(math.abs(hud._live.expires_at - offset - 7.5) < 1e-9, "custom shared duration")
+    frame(7.4, "STIM", ready)
+    frame(7.6)
+    settings.live_ability, settings.ability_alert_duration = true, 2
+
+    -- Readiness waits behind TASK only while a charge remains available.
+    device.interrupted = true
+    frame(7.8, "TASK")
+    pocketable.charges = 0
+    frame(8, "TASK")
+    pocketable.charges = 1
+    frame(10, "TASK")
+    assert(hud._resource_queue[1].key == ready)
+    pocketable.charges = 0
+    frame(10.2, "TASK")
+    assert(#hud._resource_queue == 0)
+    device.interrupted = false
+    frame(13)
+    pocketable.charges = 1
+    frame(13.2, "STIM", ready)
+    device.interrupted = true
+    frame(13.6, "TASK") -- Urgent alerts interrupt readiness at once.
+    pocketable.charges = 0
+    frame(13.8, "TASK")
+    pocketable.charges = 1
+    frame(16, "TASK")
+    frame(18.8, "STIM", ready)
+    assert(math.abs(hud._live.expires_at - offset - 20.8) < 1e-9)
+    device.interrupted = false
+    pocketable.charges = 0
+    frame(19.2, "STIM", ready)
+    frame(20.9)
+    device.interrupted = true
+    frame(21.1, "TASK")
+    pocketable.charges = 1
+    frame(21.5, "TASK")
+    device.interrupted = false
+    frame(26.3) -- The notice expired while waiting.
+    pocketable.charges = 0
+    frame(26.5)
+    unit, pocketable.charges = {}, 1
+    frame(26.7) -- Respawn with a full charge is silent, even reusing the stub extension.
+    pocketable.charges = 0
+    frame(27)
+    disabled.is_disabled, pocketable.charges = true, 1
+    frame(27.2)
+    disabled.is_disabled = false
+    frame(27.4) -- A return to control is a new readiness baseline.
+
+    -- Practiced Deployment: simultaneous refills use the ordinary priority;
+    -- an ability refill within the talent tick is covered by the visible STIM.
+    local practiced = inject(28, "practiced")
+    both(0)
+    frame(28)
+    recharge()
+    both(1)
+    frame(28.2, "ABILITY")
+    frame(30.3)
+    both(0)
+    frame(30.5)
+    recharge()
+    pocketable.charges = 1
+    frame(30.7, "STIM", ready)
+    combat.charges = 1
+    frame(31.2, "STIM", ready)
+    assert(#hud._resource_queue == 0)
+    frame(32.6, "STIM", ready)
+    frame(32.8)
+    both(0)
+    frame(35.5)
+    recharge()
+    pocketable.charges = 1
+    frame(35.7, "STIM", ready)
+    combat.charges = 1
+    frame(36.9, "STIM", ready) -- Outside the talent window, ABILITY waits for STIM.
+    assert(hud._resource_queue[1].key == "live_ability")
+    frame(37.6, "STIM", ready)
+    frame(37.8, "ABILITY")
+    frame(39.9)
+    buffs:remove(practiced)
+    both(0)
+    frame(40.1)
+    recharge()
+    pocketable.charges = 1
+    frame(40.3, "STIM", ready)
+    combat.charges = 1
+    frame(40.8, "STIM", ready) -- Independent recharge without Practiced Deployment.
+    frame(42.2, "STIM", ready)
+    frame(42.4, "ABILITY")
+    frame(44.5)
+    both(0)
+    frame(44.7)
+    recharge()
+    combat.charges = 1
+    frame(44.9, "ABILITY")
+    pocketable.charges = 1
+    frame(45.4, "ABILITY") -- The same protection applies in the other order.
+    frame(47, "STIM", ready)
+    assert(math.abs(hud._live.expires_at - offset - 49) < 1e-9)
+    frame(49.1)
+    inject(49.3, "practiced")
+    settings[ready] = false
+    both(0)
+    frame(49.3)
+    both(1)
+    frame(49.5, "ABILITY")
+    frame(51.6)
+    settings[ready], settings.live_ability = true, false
+    both(0)
+    frame(51.8)
+    recharge()
+    both(1)
+    frame(52, "STIM", ready)
+    both(0)
+    frame(54.1)
+    settings.live_ability = true
+    device.interrupted = true
+    frame(54.3, "TASK")
+    pocketable.charges = 1
+    frame(56.2, "TASK")
+    combat.charges = 1
+    frame(56.5, "TASK")
+    assert(#hud._resource_queue == 1 and hud._resource_queue[1].key == "live_ability")
+    device.interrupted = false
+    frame(59.4, "ABILITY")
+    frame(61.5)
+
+    -- Supply recipients do not need a Hive Scum ability extension or the
+    -- injection warning enabled. Both sources use the same HUD style.
+    hud:destroy()
+    unit, buffs, ability, offset = {}, new_buffs(), nil, 0
+    hud = setmetatable({}, {__index = hud_class})
+    hud:init(parent, 0, 1)
+    settings[ready], settings.live_stimm = false, false
+    inject(50, "field", 15)
+    frame(50)
+    frame(62) -- Supply is off by default.
+    settings[supply] = true
+    frame(62.2) -- Enabling close to the end is silent.
+    frame(65.1)
+    local field = inject(66, "field")
+    frame(66)
+    frame(83)
+    frame(85.9) -- No predicted countdown for a normal online field.
+    buffs:remove(field)
+    frame(86)
+    field = inject(90, "field")
+    frame(90)
+    field:set_start_time(95)
+    field:add_duration(15)
+    frame(95.2)
+    frame(106.9)
+    frame(107.2, "STIM 3s", supply)
+    assert(math.abs(hud._live.expires_at - 109.2) < 1e-9)
+    frame(109.1, "STIM 3s", supply)
+    frame(109.4)
+    frame(110.1)
+
+    -- A local normal field supplies a real job deadline only while the actual
+    -- recipient is attached. Leaving also dismisses an on-screen warning.
+    buffs._is_server = true
+    local job, proximity = buffs:field_job(120, 23)
+    fields.crate = proximity
+    frame(120)
+    field = inject(124, "field")
+    job:recipient(unit, field)
+    frame(124)
+    frame(139.9)
+    frame(140.1, "STIM 3s", supply)
+    buffs:remove(field)
+    job:recipient(unit)
+    frame(140.3)
+    field = inject(140.5, "field")
+    job:recipient(unit, field)
+    frame(140.5)
+    frame(142.5)
+    buffs:remove(field)
+    fields = {}
+    frame(143.1)
+    buffs._is_server = false
+
+    inject(150, "field_speed", 15)
+    frame(150)
+    device.interrupted = true
+    frame(159, "TASK")
+    frame(162, "TASK")
+    assert(hud._stimm_supply_state.pending)
+    frame(164.2, "STIM 1s", supply)
+    assert(hud._live.expires_at == 165)
+    device.interrupted = false
+    frame(165.1)
+
+    field = inject(170, "field_power", 15)
+    frame(170)
+    device.interrupted = true
+    frame(180, "TASK")
+    frame(182, "TASK")
+    assert(hud._stimm_supply_state.pending)
+    buffs:remove(field)
+    field = inject(182.2, "field_power")
+    frame(182.2, "TASK") -- Re-entry removes the pending expiry.
+    assert(not hud._stimm_supply_state.pending)
+    field:set_start_time(183)
+    field:add_duration(15)
+    frame(183.2, "TASK")
+    device.interrupted = false
+    frame(185.2)
+    frame(195, "STIM 3s", supply)
+    settings[supply] = false
+    frame(195.2)
+    settings[supply] = true
+    frame(195.4)
+    frame(198.1)
+
+    settings.live_stimm = true
+    inject(200, "broker")
+    inject(200, "field", 15)
+    frame(200)
+    frame(212, "STIM 3s", "live_stimm")
+    frame(212.2, "STIM 3s", "live_stimm")
+    assert(not hud._stimm_supply_state.pending)
+    frame(214.1) -- One notice for two near-identical expirations.
+    frame(215.1)
+    inject(220, "field", 15)
+    frame(220)
+    inject(220.5, "power")
+    frame(220.5)
+    frame(232, "STIM 3s", supply)
+    frame(232.5, "STIM 3s", supply)
+    assert(not hud._stimm_pending)
+    frame(234.1)
+    frame(235.6)
+    inject(240, "field", 15)
+    frame(240)
+    inject(242, "power")
+    frame(242)
+    local saved_color = settings.alert_color
+    settings.category_colors, settings.alert_color = false, {255, 200, 180, 130}
+    frame(252, "STIM 3s", supply)
+    frame(254.1, "STIM 3s", "live_stimm") -- Meaningfully different expiries still matter.
+    frame(256.2)
+    settings.category_colors, settings.alert_color = true, saved_color
+
+    hud:destroy()
+    Managers.state.extension = saved_manager
+    settings[ready], settings[supply] = true, false
+    print("PASS: Cartel Stimm and Supply HUD timeline in " .. settings.alert_display .. ": duration/style, arbitration, talent pairing, source toggles, host/client timing and stale notice suppression")
+end
+
 -- 0.9.2 audit regressions (M1, M2, M3, M6) on the real HUD: stale waiting
 -- notices are validated against the current state before they can show.
 function mod:test_audit_regressions(device, map, ammo_components, slot, template)
@@ -1505,7 +1883,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     frame(6.1, "GRENADE +1")
     frame(8.2)
 
-    -- M1: ABILITY READY waiting behind TASK is dropped once the ability is used again.
+    -- M1: ABILITY waiting behind TASK is dropped once the ability is used again.
     combat.charges = 0
     frame(8.4)
     task(9)
@@ -1513,10 +1891,10 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     frame(9.2, "TASK")
     combat.charges = 0
     frame(9.4, "TASK")
-    assert(decision() == "dropped ABILITY READY: ability no longer ready")
+    assert(decision() == "dropped ABILITY: ability no longer ready")
     frame(11.1)
 
-    -- M1: a stale ABILITY READY no longer discards a newer valid GRENADE +1 in the same sample.
+    -- M1: a stale ABILITY no longer discards a newer valid GRENADE +1 in the same sample.
     task(12)
     combat.charges = 1
     frame(12.2, "TASK")
@@ -1535,7 +1913,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     frame(19.1) -- TASK over, extension missing: held, not shown.
     assert(queued("live_ability", true) and not queued("live_ability", false))
     has_ability = true
-    frame(19.3, "ABILITY READY")
+    frame(19.3, "ABILITY")
     frame(21.4)
     combat.charges = 0
     frame(21.6)
@@ -1546,9 +1924,9 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     frame(24.1)
     combat.enabled, combat.charges = true, 0 -- Released, but the charge was spent meanwhile.
     frame(24.3)
-    assert(queued(nil) and decision() == "dropped ABILITY READY: ability no longer ready")
+    assert(queued(nil) and decision() == "dropped ABILITY: ability no longer ready")
     combat.charges = 1
-    frame(24.5, "ABILITY READY") -- A genuine new readiness still alerts.
+    frame(24.5, "ABILITY") -- A genuine new readiness still alerts.
     frame(26.6)
     -- A held notice still expires on time.
     combat.charges = 0
@@ -1558,7 +1936,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     frame(27.2, "TASK")
     has_ability = false
     frame(31.3)
-    assert(queued(nil) and decision() == "dropped ABILITY READY: expired behind higher alerts")
+    assert(queued(nil) and decision() == "dropped ABILITY: expired behind higher alerts")
     has_ability = true
     frame(31.5) -- Ready baseline kept, nothing new: silent.
 
@@ -1663,7 +2041,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     combat.can_use = true
     frame(89)
 
-    -- 0.9.3 M1: an ABILITY READY whose slot became unreadable is parked and can't
+    -- 0.9.3 M1: an ABILITY whose slot became unreadable is parked and can't
     -- make a fresh GRENADE +1 wait or be dropped. It rejoins once readable.
     local readable_charges = ability.remaining_ability_charges
     local function combat_unreadable(on)
@@ -1687,7 +2065,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     assert(queued("live_blitz", false) and queued("live_ability", true))
     frame(92.1, "GRENADE +1") -- 0.9.2 dropped the grenade behind the unreadable notice.
     combat_unreadable(false)
-    frame(93, "ABILITY READY") -- Readable, same ability, still ready: rejoins and outranks the grenade.
+    frame(93, "ABILITY") -- Readable, same ability, still ready: rejoins and outranks the grenade.
     frame(95.1)
 
     -- 0.9.3 M1: a notice for ability A never shows for a different ability B that is ready.
@@ -1698,7 +2076,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     frame(96.2, "TASK")
     combat.name = "adamant_shout" -- Talent change: B equipped and already ready.
     frame(96.4, "TASK")
-    assert(queued(nil) and decision() == "dropped ABILITY READY: ability changed")
+    assert(queued(nil) and decision() == "dropped ABILITY: ability changed")
     frame(98.1)
     -- The same change while the slot is unreadable: parked, then dropped once B reads.
     combat.charges = 0
@@ -1713,7 +2091,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     assert(queued("live_ability", true))
     has_ability = true
     frame(101.3)
-    assert(queued(nil) and decision() == "dropped ABILITY READY: ability changed")
+    assert(queued(nil) and decision() == "dropped ABILITY: ability changed")
     -- A replaced ability extension is a different identity too.
     combat.charges = 0
     frame(101.5)
@@ -1722,7 +2100,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     frame(102.2, "TASK")
     ability = new_ability_extension(combat, grenade)
     frame(102.4, "TASK")
-    assert(queued(nil) and decision() == "dropped ABILITY READY: ability extension replaced")
+    assert(queued(nil) and decision() == "dropped ABILITY: ability extension replaced")
     frame(104.1)
 
     -- 0.9.3 M6: Zealot Throwing Knives refill from ordinary clips (vanilla special
@@ -1783,7 +2161,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
 
     hud:destroy()
     settings.ability_diagnostics, settings.live_task_duration = false, 5
-    print("PASS: 0.9.2 audit regressions: stale GRENADE +1 / ABILITY READY dropped, newer event kept, missing extension held and expiring, clip pickups (M6), RELOAD held during reload, STIM dropped after extension, diagnostics keep false; 0.9.3: unreadable notice parked, ability identity, Throwing Knives clip refill, short STIM extension")
+    print("PASS: 0.9.2 audit regressions: stale GRENADE +1 / ABILITY dropped, newer event kept, missing extension held and expiring, clip pickups (M6), RELOAD held during reload, STIM dropped after extension, diagnostics keep false; 0.9.3: unreadable notice parked, ability identity, Throwing Knives clip refill, short STIM extension")
 end
 
 -- 0.9.4 queue and pickup-accounting regressions. Each scenario runs on its own
@@ -1860,12 +2238,12 @@ function mod:test_queue_accounting(device, map, ammo_components, slot, template)
     local ready = function(charges) return {name = "adamant_charge", charges = charges, max = 1, can_use = true} end
 
     local scenarios = {
-        {"M1: an unvalidated ABILITY READY never evicts a valid waiting GRENADE +1", function()
+        {"M1: an unvalidated ABILITY never evicts a valid waiting GRENADE +1", function()
             local e = env(ready(0), frag(2))
             e.frame(0)
             e.task(1)
             e.combat.charges = 1
-            e.frame(1.2, "TASK") -- ABILITY READY waits.
+            e.frame(1.2, "TASK") -- ABILITY waits.
             e.unreadable.combat_ability = true
             e.frame(1.4, "TASK")
             e.grenade.charges = 3
@@ -1886,7 +2264,7 @@ function mod:test_queue_accounting(device, map, ammo_components, slot, template)
             e.unreadable.grenade_ability = true
             e.frame(1.4, "TASK")
             e.combat.charges = 1
-            e.frame(1.6, "TASK") -- ABILITY READY outranks it, but can't drop an unvalidated notice...
+            e.frame(1.6, "TASK") -- ABILITY outranks it, but can't drop an unvalidated notice...
             e.combat.charges = 0
             e.frame(1.8, "TASK") -- ...and is itself cancelled.
             e.unreadable.grenade_ability = nil
@@ -1907,7 +2285,7 @@ function mod:test_queue_accounting(device, map, ammo_components, slot, template)
             e.frame(5.4, "GRENADE +2")
             e.frame(7.5) -- No duplicate.
         end},
-        {"M1: a returning ABILITY READY outranks a newer GRENADE; a returning GRENADE yields to a newer ABILITY READY", function()
+        {"M1: a returning ABILITY outranks a newer GRENADE; a returning GRENADE yields to a newer ABILITY", function()
             local e = env(ready(0), frag(2))
             e.frame(0)
             e.task(1)
@@ -1919,7 +2297,7 @@ function mod:test_queue_accounting(device, map, ammo_components, slot, template)
             e.frame(1.6, "TASK")
             e.unreadable.combat_ability = nil
             e.frame(1.8, "TASK") -- Same ability, still ready: it rejoins above the grenade.
-            e.frame(3.1, "ABILITY READY")
+            e.frame(3.1, "ABILITY")
             e.frame(5.2) -- The single-slot rule still drops the lower notice.
             e.combat.charges, e.grenade.charges = 0, 2
             e.frame(5.4)
@@ -1932,7 +2310,7 @@ function mod:test_queue_accounting(device, map, ammo_components, slot, template)
             e.frame(6.6, "TASK")
             e.unreadable.grenade_ability = nil
             e.frame(6.8, "TASK")
-            e.frame(8.1, "ABILITY READY")
+            e.frame(8.1, "ABILITY")
             e.frame(10.2)
         end},
         {"M1: a notice that stays unreadable expires on time and never shows later", function()
@@ -2072,6 +2450,189 @@ function mod:test_queue_accounting(device, map, ammo_components, slot, template)
     print("PASS: 0.9.4 queue and pickup accounting: unvalidated notices never evict, merge on return, rejoin by priority, expire while unreadable, partial spend; independent FIFO credits, expiry, consumption without a notice, toggle off, HUD and unit resets")
 end
 
+-- 1.1.1-dev.2: a readiness notice waiting behind another readiness notice keeps
+-- its four seconds until that display ends, at every configurable duration.
+-- Frames run every 50 ms, because the HUD samples continuously in game.
+function mod:test_readiness_waits(device, map, ammo_components, slot, template)
+    local hud_class = dofile(self.hud.filename .. ".lua")
+    local new_ability_extension = dofile("tests/ability_stub.lua")
+    local new_buffs = dofile("tests/stimm_stub.lua")
+    local names = {ABILITY = "broker_ability_stimm_field", DOG = "adamant_whistle", STIM = "broker_ability_syringe"}
+    ammo_components.inventory.wielded_slot, ammo_components.weapon_action.slot_name = "slot_secondary", "slot_secondary"
+    ammo_components.weapon_action.template, ammo_components.weapon_action.current_action_name = template, "none"
+    slot.clips[1], slot.clips[2], slot.max_mag, slot.reserve, slot.max_reserve = 8, 0, 10, 80, 100
+    map.a = device
+
+    -- Runs events ({time, function}) in order and returns each displayed message
+    -- with its first and last visible frame.
+    local function run(finish, events, practiced)
+        local slots, buffs, unit = {}, new_buffs(), {}
+        for label, name in pairs(names) do
+            slots[label] = {name = name, charges = 0, max = 1}
+        end
+        if practiced then
+            buffs:add(buffs.templates.practiced)
+        end
+        local extensions = {unit = unit, buff = buffs,
+            unit_data = {read_component = function(_, key) return ammo_components[key] or assert(components[key]) end},
+            ability = new_ability_extension(slots.ABILITY, slots.DOG, slots.STIM)}
+        local hud = setmetatable({}, {__index = hud_class})
+        hud:init({player_unit = function() return unit end, player_extensions = function() return extensions end}, 0, 1)
+        device.interrupted = false
+        local shown, next_event = {}, 1
+        for i = 0, finish * 20 do
+            local t = i / 20
+            while events[next_event] and t >= events[next_event][1] - 1e-9 do
+                events[next_event][2](slots, hud)
+                next_event = next_event + 1
+            end
+            local previous = hud.draws or 0
+            hud:draw(0, t)
+            local message = hud.draws ~= previous and hud._widgets_by_name.alert.content.message or nil
+            local last = shown[#shown]
+            if message and last and last.message == message and t - last.to < 0.06 then
+                last.to = t
+            elseif message then
+                shown[#shown + 1] = {message = message, from = t, to = t}
+            end
+        end
+        assert(#(hud._resource_queue or {}) == 0, "a notice is still waiting")
+        hud:destroy()
+        return shown
+    end
+    local function charge(label, amount) return function(slots) slots[label].charges = amount end end
+    local function expect(shown, ...)
+        local actual, expected = {}, {...}
+        for i, entry in ipairs(shown) do
+            actual[i] = entry.message
+        end
+        assert(table.concat(actual, ", ") == table.concat(expected, ", "),
+            "expected [" .. table.concat(expected, ", ") .. "], got [" .. table.concat(actual, ", ") .. "]")
+    end
+    local function task(on) return function() device.interrupted = on end end
+    local function near(actual, expected, what)
+        assert(math.abs(actual - expected) <= 0.16, ("%s: expected about %.2f, got %.2f"):format(what, expected, actual))
+    end
+    local pairs_waiting = {{"DOG", "ABILITY"}, {"ABILITY", "DOG"}, {"STIM", "ABILITY"}, {"ABILITY", "STIM"}}
+
+    local scenarios = {
+        {"every duration: the waiting notice shows in full once the visible one ends", function()
+            for duration = 1, 6, 0.5 do
+                settings.ability_alert_duration = duration
+                for _, pair in ipairs(pairs_waiting) do
+                    for _, delay in ipairs({0.2, duration - 0.3}) do
+                        local ok, err = pcall(function()
+                            local shown = run(3 + 2 * duration,
+                                {{1, charge(pair[1], 1)}, {1 + delay, charge(pair[2], 1)}})
+                            expect(shown, pair[1], pair[2])
+                            near(shown[1].to - shown[1].from, duration, "first display")
+                            near(shown[2].from, 1 + duration, "second start")
+                            near(shown[2].to - shown[2].from, duration, "second display")
+                        end)
+                        assert(ok, ("%s then %s after %.1f s at %.1f s: %s"):format(pair[1], pair[2], delay, duration, tostring(err)))
+                    end
+                end
+            end
+        end},
+        {"a charge spent at any point of a six-second wait never shows", function()
+            settings.ability_alert_duration = 6
+            for _, pair in ipairs(pairs_waiting) do
+                for _, spent in ipairs({2, 5.5, 6.9}) do
+                    expect(run(14, {{1, charge(pair[1], 1)}, {1.2, charge(pair[2], 1)}, {spent, charge(pair[2], 0)}}), pair[1])
+                end
+                -- A genuine later refill is a new notice, shown once.
+                expect(run(15, {{1, charge(pair[1], 1)}, {1.2, charge(pair[2], 1)}, {2, charge(pair[2], 0)},
+                    {5, charge(pair[2], 1)}}), pair[1], pair[2])
+            end
+        end},
+        {"a toggle turned off during a long wait drops the notice", function()
+            settings.ability_alert_duration = 6
+            expect(run(14, {{1, charge("DOG", 1)}, {1.2, charge("ABILITY", 1)},
+                {6, function() settings.live_ability = false end}}), "DOG")
+        end},
+        {"urgent alerts still interrupt, and the wait is then limited to four seconds", function()
+            settings.ability_alert_duration = 6
+            -- TASK outlasts the remaining wait: the notice expires instead of queueing on.
+            settings.live_task_duration = 5
+            local shown = run(16, {{1, charge("DOG", 1)}, {1.2, charge("ABILITY", 1)}, {3, task(true)}})
+            expect(shown, "DOG", "TASK")
+            near(shown[2].from, 3, "TASK interrupts at once")
+            -- A short TASK leaves time for the notice, even late in the display.
+            settings.live_task_duration = 2
+            for _, at in ipairs({3, 6.5}) do
+                shown = run(20, {{1, charge("DOG", 1)}, {1.2, charge("ABILITY", 1)}, {at, task(true)}})
+                expect(shown, "DOG", "TASK", "ABILITY")
+                near(shown[2].from, at, "TASK interrupts at once")
+                near(shown[3].from, at + 2, "ABILITY follows TASK")
+            end
+        end},
+        {"an unreadable waiting notice keeps its own deadline", function()
+            settings.ability_alert_duration = 6
+            local function readable(value) return function(slots) slots.ABILITY.enabled = value end end
+            expect(run(14, {{1, charge("DOG", 1)}, {1.2, charge("ABILITY", 1)}, {1.5, readable(false)},
+                {6, readable(true)}}), "DOG")
+            expect(run(15, {{1, charge("DOG", 1)}, {1.2, charge("ABILITY", 1)}, {1.5, readable(false)},
+                {3, readable(true)}}), "DOG", "ABILITY")
+        end},
+        {"blitz gains keep their four-second limit behind a readiness notice", function()
+            settings.ability_alert_duration = 6
+            local function grenade(slots)
+                slots.DOG.name, slots.DOG.charges, slots.DOG.max = "broker_flash_grenade", 2, 3
+            end
+            expect(run(14, {{0, grenade}, {1, charge("ABILITY", 1)}, {1.2, charge("DOG", 3)}}), "ABILITY")
+        end},
+        {"Practiced Deployment: STIM covers the linked ABILITY, never the reverse", function()
+            settings.ability_alert_duration = 2
+            expect(run(8, {{1, charge("STIM", 1)}, {1.5, charge("ABILITY", 1)}}, true), "STIM")
+            local both = function(slots) slots.STIM.charges, slots.ABILITY.charges = 1, 1 end
+            expect(run(8, {{1, both}}, true), "ABILITY")
+            -- No ability refill restores the stimm, so this STIM is independent.
+            expect(run(8, {{1, charge("ABILITY", 1)}, {1.5, charge("STIM", 1)}}, true), "ABILITY", "STIM")
+        end},
+        {"a stimm charge that reappears just after use is a network correction, not a refill", function()
+            settings.ability_alert_duration = 2
+            -- An online client predicts the use, then a server correction can
+            -- replay those frames without the injection until the server's own
+            -- result arrives: 1, 0, 1, 0.
+            for _, back in ipairs({0.1, 0.3, 0.7}) do
+                for _, gone in ipairs({0.1, 0.4, 1}) do
+                    local events = {{0, charge("STIM", 1)}, {3, charge("STIM", 0)}, {3 + back, charge("STIM", 1)},
+                        {3 + back + gone, charge("STIM", 0)}}
+                    expect(run(10, events))
+                    -- Two corrections in a row, then the real refill shows once.
+                    events[#events + 1] = {3.2 + back + gone, charge("STIM", 1)}
+                    events[#events + 1] = {3.4 + back + gone, charge("STIM", 0)}
+                    events[#events + 1] = {18.5 + back + gone, charge("STIM", 1)}
+                    -- Later uses get the same protection.
+                    events[#events + 1] = {22 + back + gone, charge("STIM", 0)}
+                    events[#events + 1] = {22.3 + back + gone, charge("STIM", 1)}
+                    events[#events + 1] = {22.6 + back + gone, charge("STIM", 0)}
+                    local shown = run(28, events)
+                    expect(shown, "STIM")
+                    near(shown[1].from, 18.5 + back + gone, "the real refill")
+                end
+            end
+        end},
+        {"Practiced Deployment pairs with the stimm refill, not its delayed display", function()
+            settings.ability_alert_duration = 6
+            expect(run(22, {{1, charge("ABILITY", 1)}, {2, charge("STIM", 1)}, {3, charge("ABILITY", 0)},
+                {7.4, charge("ABILITY", 1)}}, true), "ABILITY", "STIM", "ABILITY")
+        end},
+    }
+    local failed = {}
+    for _, scenario in ipairs(scenarios) do
+        settings.live_ability, settings.live_task_duration = true, 5
+        local ok, err = pcall(scenario[2])
+        if not ok then
+            failed[#failed + 1] = scenario[1] .. "\n      " .. tostring(err)
+        end
+    end
+    settings.live_ability, settings.live_task_duration, settings.ability_alert_duration = true, 5, 2
+    device.interrupted = false
+    assert(#failed == 0, #failed .. " readiness wait scenario(s) failed:\n    " .. table.concat(failed, "\n    "))
+    print("PASS: readiness waits at every duration from 1 to 6 s: full display in turn, spent charges and toggles dropped, urgent interruption, bounded waits, and one-way Practiced Deployment pairing")
+end
+
 function mod:set_setting(key, value) settings[key] = value end
 
 -- Artwork: ten icons, each with a 64 px and a 128 px RGBA PNG at the
@@ -2121,8 +2682,8 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
     local alerts = {
         {"live_task", "TASK"}, {"live_low_mag", "RELOAD"}, {"live_low_ammo", "AMMO LOW"},
         {"live_toughness_recovered", "FULL"}, {"live_dodge", "DODGE"}, {"live_toughness", "TOUGHNESS"},
-        {"live_broken", "BROKEN"}, {"live_ability", "ABILITY READY"},
-        {"live_blitz", "GRENADE +1"}, {"live_blitz", "BLITZ +2"}, {"live_dog", "DOG READY"}, {"live_stimm", "STIM 3s"},
+        {"live_broken", "BROKEN"}, {"live_ability", "ABILITY"},
+        {"live_blitz", "GRENADE +1"}, {"live_blitz", "BLITZ +2"}, {"live_dog", "DOG"}, {"live_stimm", "STIM 3s"},
     }
     local file_count = 20
     local palette = {live_task = "240,110,160", live_low_mag = "255,200,61", live_low_ammo = "255,77,77",
@@ -2174,7 +2735,7 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
     for _, path in ipairs(simple_assets.paths) do
         assert(path:find("^mods/DarktideCrosshairAlerts/assets/icons/") and path:find("%.png$"))
     end
-    local widget = show(hud, "live_dog", "DOG READY", 0)
+    local widget = show(hud, "live_dog", "DOG", 0)
     assert(widget.content.icon_texture == nil and hud.rendered.label)
     hud:destroy()
     new_hud():destroy() -- Mission transition while loading: no second request.
@@ -2216,7 +2777,7 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
     -- Category colours off: the icon takes the saved Notification colour, like the text.
     settings.category_colors = false
     hud = new_hud()
-    widget = show(hud, "live_dog", "DOG READY", 0)
+    widget = show(hud, "live_dog", "DOG", 0)
     assert(table.concat(widget.style.icon.color, ",", 2, 4) == "240,110,160")
     hud:destroy()
     settings.category_colors = true
@@ -2260,15 +2821,15 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
     simple_assets.settle({[icons.path(64, "live_dog")] = true})
     settings.alert_display = "icon"
     hud = new_hud()
-    widget = show(hud, "live_dog", "DOG READY", 0)
+    widget = show(hud, "live_dog", "DOG", 0)
     assert(widget.style.icon.material_values.texture_map.path:find("/128/dog-command.png", 1, true))
     icons = self.reset_icons(self.new_simple_assets())
     self.request_icons()
     external_mods.SimpleAssets.settle({[icons.path(64, "live_dog")] = true, [icons.path(128, "live_dog")] = true})
     assert(icons.state.status == "ready" and #icons.state.missing == 2)
-    widget = show(hud, "live_dog", "DOG READY", 10)
+    widget = show(hud, "live_dog", "DOG", 10)
     assert(widget.content.icon_texture == nil and hud.rendered.label and not hud.rendered.icon)
-    show(hud, "live_ability", "ABILITY READY", 20)
+    show(hud, "live_ability", "ABILITY", 20)
     assert(hud.rendered.icon and not hud.rendered.label)
     hud:destroy()
 
@@ -2448,8 +3009,8 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
     local saved_managers = Managers
     local alerts = {
         {"live_task", "TASK"}, {"live_low_mag", "RELOAD"}, {"live_low_ammo", "AMMO LOW"},
-        {"live_toughness", "TOUGHNESS"}, {"live_toughness_recovered", "FULL"}, {"live_broken", "BROKEN"}, {"live_ability", "ABILITY READY"},
-        {"live_blitz", "GRENADE +1"}, {"live_dog", "DOG READY"}, {"live_stimm", "STIM 3s"},
+        {"live_toughness", "TOUGHNESS"}, {"live_toughness_recovered", "FULL"}, {"live_broken", "BROKEN"}, {"live_ability", "ABILITY"},
+        {"live_blitz", "GRENADE +1"}, {"live_dog", "DOG"}, {"live_stimm", "STIM 3s"},
     }
     local file_count = #alerts * 2
     local loader, simple_assets, icons, hud
@@ -2514,7 +3075,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
     scenario("all icons load once and draw in every mode", function()
         load_mod(true)
         hud = new_hud()
-        assert(show("live_dog", "DOG READY", 0) == nil, "text while loading")
+        assert(show("live_dog", "DOG", 0) == nil, "text while loading")
         loader:complete()
         each_mode(function()
             for i, alert in ipairs(alerts) do
@@ -2531,9 +3092,9 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         loader.fail[url("live_dog", 64)], loader.fail[url("live_dog", 128)] = 1, 1
         hud = new_hud()
         loader:complete()
-        each_mode(function() show("live_dog", "DOG READY", 1) end)
+        each_mode(function() show("live_dog", "DOG", 1) end)
         settings.alert_display = "icon"
-        assert(show("live_dog", "DOG READY", 1) == nil and hud.rendered.label, "text while the dog icon is missing")
+        assert(show("live_dog", "DOG", 1) == nil and hud.rendered.label, "text while the dog icon is missing")
         assert(loader:held(url("live_dog")) == 0, "failed reference given back before the retry")
         local first = icons.texture("live_task", 28)
         frames(1, 5)
@@ -2544,7 +3105,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         assert(simple_assets.files == file_count + 2, "no retry while loading")
         loader:complete()
         assert(loader.requests[url("live_dog")] == 2, "vanilla's cached failure cleared, so the retry reached the backend")
-        assert(show("live_dog", "DOG READY", 9) ~= nil, "dog icon after the retry")
+        assert(show("live_dog", "DOG", 9) ~= nil, "dog icon after the retry")
         assert(icons.texture("live_task", 28) == first and loader.requests[url("live_task")] == 1, "loaded icons kept")
         refs_each(1, "after retry")
         frames(10, 200)
@@ -2565,7 +3126,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
             "three attempts in all, got " .. simple_assets.files)
         assert(loader:held(url("live_dog")) == 0 and loader:held(url("live_dog", 128)) == 0)
         each_mode(function(mode)
-            assert(show("live_dog", "DOG READY", 401) == nil and hud.rendered.label, "DOG READY as text in " .. mode)
+            assert(show("live_dog", "DOG", 401) == nil and hud.rendered.label, "DOG as text in " .. mode)
             assert((show("live_task", "TASK", 402) ~= nil) == (mode ~= "text"), "TASK icon in " .. mode)
         end)
         hud:destroy()
@@ -2594,7 +3155,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         hud = new_hud()
         loader:complete()
         assert(show("live_task", "TASK", 0) ~= nil, "TASK keeps its 64 px icon")
-        assert(show("live_ability", "ABILITY READY", 0).path:find("/128/", 1, true), "the other export meanwhile")
+        assert(show("live_ability", "ABILITY", 0).path:find("/128/", 1, true), "the other export meanwhile")
         assert(icons.texture("live_stimm", 28).path:find("/128/", 1, true))
         local kept = icons.texture("live_low_mag", 28)
         frames(1, 6)
@@ -2673,7 +3234,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         refs_each(0, "retry after unload")
         hud = new_hud()
         frames(7, 300)
-        assert(simple_assets.files == file_count + 1 and show("live_dog", "DOG READY", 301) == nil and hud.rendered.label)
+        assert(simple_assets.files == file_count + 1 and show("live_dog", "DOG", 301) == nil and hud.rendered.label)
         hud:destroy()
         -- Game exit after the loader is gone: nothing raises.
         load_mod(true)
@@ -2799,7 +3360,7 @@ function mod:test_texture_lifecycle(device, map, ammo_components, slot, template
         simple_assets = self.new_loader_simple_assets()
         self.set_external_mod("SimpleAssets", simple_assets) -- Appearing during shutdown changes nothing.
         each_mode(function(mode)
-            assert(show("live_dog", "DOG READY", 1) == nil and hud.rendered.label, "DOG READY as text in " .. mode)
+            assert(show("live_dog", "DOG", 1) == nil and hud.rendered.label, "DOG as text in " .. mode)
         end)
         hud:destroy()
         new_hud():destroy()
@@ -2907,7 +3468,7 @@ function mod:test_style_timeline(device, map, ammo_components, slot, template)
     combat.charges = 0
     frame(20.0, "FULL")
     combat.charges = 1
-    frame(20.2, "ABILITY READY", "255,214,40")
+    frame(20.2, "ABILITY", "255,214,40")
     frame(22.3)
     grenade.charges = 2
     frame(22.45, "GRENADE +1", "215,215,215") -- 22.3 + 0.1 sampling lands just past 22.4.
@@ -2915,7 +3476,7 @@ function mod:test_style_timeline(device, map, ammo_components, slot, template)
     grenade.name, grenade.charges, grenade.max = "adamant_whistle", 0, 2
     frame(24.6)
     grenade.charges = 1
-    frame(24.8, "DOG READY", "200,168,255")
+    frame(24.8, "DOG", "200,168,255")
     frame(26.9)
     grenade.name, grenade.charges, grenade.max = "veteran_frag_grenade", 1, 3
     frame(27.0)
@@ -2962,7 +3523,7 @@ function mod:test_style_timeline(device, map, ammo_components, slot, template)
     combat.charges = 1 -- Recharged while netted.
     frame(43.0)
     disabled.is_disabled = false
-    frame(43.2, "ABILITY READY")
+    frame(43.2, "ABILITY")
     unit = {}
     combat.charges = 0
     frame(45.4)
@@ -2970,7 +3531,7 @@ function mod:test_style_timeline(device, map, ammo_components, slot, template)
 
     hud:destroy()
     settings.ability_diagnostics, settings.live_broken, settings.alert_color, settings.preview = false, false, nil, false
-    print("PASS: alert styling: fixed RELOAD label, AMMO LOW without underline, golden ABILITY READY, category colours, saved colour, toggle off, previews, pickups, rescue and respawn")
+    print("PASS: alert styling: fixed RELOAD label, AMMO LOW without underline, golden ABILITY, category colours, saved colour, toggle off, previews, pickups, rescue and respawn")
 end
 
 function mod:test_defence_alerts(device, map)
@@ -3255,6 +3816,63 @@ function mod:test_defence_alerts(device, map)
         settings[key] = value
     end
     print("PASS: dodge and full toughness HUD timelines, including revival, FULL expiry, RELOAD protection, resets and display modes")
+end
+
+-- Golden toughness from a teammate through the real HUD.
+function mod:test_golden_toughness(device, map, ammo_components, slot, template)
+    local hud_class = dofile(self.hud.filename .. ".lua")
+    local new_toughness = dofile("tests/toughness_stub.lua")
+    ammo_components.inventory.wielded_slot, ammo_components.weapon_action.slot_name = "slot_secondary", "slot_secondary"
+    ammo_components.weapon_action.template, ammo_components.weapon_action.current_action_name = template, "none"
+    slot.clips[1], slot.clips[2], slot.max_mag, slot.reserve, slot.max_reserve = 8, 0, 10, 80, 100
+    map.a, device.interrupted = device, false
+    local saved = {preview = false, live_toughness = true, live_broken = false, live_toughness_recovered = true,
+        toughness_threshold = 25, toughness_recovery = 50}
+    for key, value in pairs(saved) do
+        saved[key], settings[key] = settings[key], value
+    end
+    local unit, toughness = {}, new_toughness(100)
+    local extensions = {unit = unit, toughness = toughness, unit_data = {read_component = function(_, key)
+        return ammo_components[key] or assert(components[key], key)
+    end}}
+    local hud = setmetatable({}, {__index = hud_class})
+    hud:init({player_unit = function() return unit end, player_extensions = function() return extensions end}, 0, 1)
+    local function frame(t, expected)
+        local draws = hud.draws
+        hud:draw(0, t)
+        local actual = hud.draws ~= draws and hud._widgets_by_name.alert.content.message or nil
+        assert(actual == expected, ("%.1f: expected %s, got %s"):format(t, tostring(expected), tostring(actual)))
+    end
+    frame(0)
+    toughness:set(75)
+    frame(0.2)
+    for i = 1, 3 do
+        toughness:hit(45)
+        frame(0.2 + i) -- The bar still shows 40% after the third hit.
+    end
+    local snapshot = hud:toughness_diagnostics()
+    assert(snapshot:find("40.0/175.0 (40.0%, vanilla 40.0%)", 1, true), snapshot)
+    toughness:hit(20)
+    frame(4, "TOUGHNESS")
+    toughness:set(0)
+    frame(6, "TOUGHNESS") -- Expiry neither repeats nor removes it.
+    frame(6.6)
+    toughness:set(75)
+    frame(7) -- 95% isn't full.
+    toughness:set(100)
+    frame(7.2, "FULL")
+    frame(8.4)
+    toughness:hit(20)
+    frame(8.6)
+    toughness:set(0)
+    frame(9) -- The bar never left 100%.
+    toughness:hit(80)
+    frame(9.2, "TOUGHNESS")
+    hud:destroy()
+    for key, value in pairs(saved) do
+        settings[key] = value
+    end
+    print("PASS: golden toughness HUD timeline: no early TOUGHNESS, genuine warnings kept, one FULL when the bar fills")
 end
 
 dofile("tests/test_gameplay.lua")

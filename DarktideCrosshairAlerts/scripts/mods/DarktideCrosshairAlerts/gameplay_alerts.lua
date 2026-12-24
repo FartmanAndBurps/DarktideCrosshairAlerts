@@ -341,8 +341,17 @@ function GameplayAlerts.toughness(state, extension, threshold, recovery, low_ena
     if type(extension.remaining_toughness) == "function" then
         remaining_ok, remaining = pcall(extension.remaining_toughness, extension)
     end
+    -- The vanilla bar's own fraction. Golden toughness raises the maximum, but
+    -- the bar is drawn against the normal one and stays full until it is gone.
+    local bar_ok, bar = true, nil
+    if type(extension.current_toughness_percent_visual) == "function" then
+        bar_ok, bar = pcall(extension.current_toughness_percent_visual, extension)
+    elseif type(maximum) == "number" and type(remaining) == "number" then
+        bar = remaining / maximum
+    end
     if not max_ok or not remaining_ok or type(maximum) ~= "number" or type(remaining) ~= "number"
-        or not (maximum > 0 and maximum < math.huge) or not (math.abs(remaining) < math.huge) then
+        or not (maximum > 0 and maximum < math.huge) or not (math.abs(remaining) < math.huge)
+        or not bar_ok or type(bar) ~= "number" or not (math.abs(bar) < math.huge) then
         state.percent, state.full_recovery_armed, state.full_recovery_until = nil, nil, nil
         state.sample = "invalid toughness values"
         return
@@ -350,13 +359,14 @@ function GameplayAlerts.toughness(state, extension, threshold, recovery, low_ena
 
     threshold = math.max(1, math.min(95, tonumber(threshold) or 25))
     recovery = math.max(threshold + 1, math.min(99, tonumber(recovery) or 50))
-    local percent = math.min(100, 100 * math.max(0, remaining) / maximum)
+    -- The host rounds the maximum up, so take empty from the exact value.
+    local percent = remaining <= 0 and 0 or 100 * math.max(0, math.min(1, bar))
     local same_threshold = state.extension == extension and state.threshold == threshold
     local fresh = not same_threshold or state.recovery ~= recovery
     -- Compare percentages even when maximum toughness changes. The server keeps
     -- toughness damage when the maximum rises and reduces it when the maximum
-    -- falls, so a capacity change alone never lowers the percentage. v0.3.0
-    -- skipped every sample whose maximum differed, losing crossings.
+    -- falls, so gaining or losing capacity, golden or not, never lowers the bar
+    -- by itself. v0.3.0 skipped every sample whose maximum differed, losing crossings.
     local comparable = not fresh and state.percent ~= nil
     local crossed_low = comparable and state.armed and state.percent >= threshold and percent < threshold
     local broke = comparable and state.percent > 0 and percent == 0
@@ -388,7 +398,7 @@ function GameplayAlerts.toughness(state, extension, threshold, recovery, low_ena
         state.full_recovery_armed, state.full_recovery_until = true, nil
     elseif state.full_recovery_until and t >= state.full_recovery_until then
         state.full_recovery_armed, state.full_recovery_until = false, nil
-    elseif state.full_recovery_armed and not state.full_recovery_until and remaining >= maximum then
+    elseif state.full_recovery_armed and not state.full_recovery_until and percent >= 100 then
         -- A minor dip may hold the notice, but the first full sample fixes its deadline.
         state.full_recovery_until = t + full_recovery_validity
     end
@@ -401,7 +411,7 @@ function GameplayAlerts.toughness(state, extension, threshold, recovery, low_ena
     if low_enabled and crossed_low then
         return "live_toughness"
     end
-    if state.full_recovery_until and remaining >= maximum then
+    if state.full_recovery_until and percent >= 100 then
         return nil, "live_toughness_recovered"
     end
 end
@@ -464,8 +474,14 @@ GameplayAlerts.blitz_kind = blitz_kind
 -- "empty to available" is worth a notification.
 local small_pool = 4
 
--- Returns the combat-ability key (or nil) and a blitz event {key, kind, gain} (or nil).
-function GameplayAlerts.abilities(state, extension, ability_enabled, blitz_enabled, dog_enabled)
+-- An online client predicts the injection. A server correction arriving before
+-- the server has processed it replays those frames without the injection
+-- (ActionUseSyringe skips resimulation), so the spent charge reappears for about
+-- a round trip. A real refill takes at least 15 s: ignore one this soon after use.
+local stimm_correction_window = 2
+
+-- Returns the combat-ability key, blitz event and Cartel Stimm readiness key, when present.
+function GameplayAlerts.abilities(state, extension, ability_enabled, blitz_enabled, dog_enabled, stimm_enabled, t)
     state.available = extension ~= nil
     -- Whether each slot was actually read this sample. A kept baseline (missing
     -- extension, unreadable or disabled slot) is never proof of readiness.
@@ -475,10 +491,12 @@ function GameplayAlerts.abilities(state, extension, ability_enabled, blitz_enabl
     state.blitz_gain, state.blitz_kind = nil, nil
     if not extension then
         state.combat_status, state.blitz_status = "ability extension unavailable", "ability extension unavailable"
+        state.pocketable = nil
         return
     end
     if state.extension ~= extension then
         state.extension, state.combat, state.grenade = extension, nil, nil
+        state.pocketable = nil
     end
 
     local ability_alert
@@ -536,7 +554,27 @@ function GameplayAlerts.abilities(state, extension, ability_enabled, blitz_enabl
         end
         state.grenade, state.grenade_fresh = grenade, true
     end
-    return ability_alert, blitz
+    -- Cartel Stimm is broker_ability_syringe in the pocketable ability slot.
+    -- The charge count includes natural regeneration and resource restores.
+    -- Discard the baseline if the slot is disabled, absent or unreadable.
+    local stimm_alert
+    local readable, pocketable = pcall(read_slot, extension, "pocketable_ability")
+    if readable and pocketable.name == "broker_ability_syringe" and pocketable.uses_charges
+        and pocketable.max > 0 and pocketable.max < math.huge
+        and pocketable.charges >= 0 and pocketable.charges <= pocketable.max then
+        local previous = state.pocketable
+        pocketable.ready = pocketable.charges >= 1
+        if previous and previous.ready and not pocketable.ready then
+            state.stimm_used_t = t
+        elseif stimm_enabled and previous and not previous.ready and pocketable.ready
+            and not (state.stimm_used_t and t - state.stimm_used_t < stimm_correction_window) then
+            stimm_alert = "live_stimm_ready"
+        end
+        state.pocketable = pocketable
+    else
+        state.pocketable = nil
+    end
+    return ability_alert, blitz, stimm_alert
 end
 
 -- Grenade pickups. GrenadeInteraction and AmmunitionInteraction restore charges
@@ -629,13 +667,21 @@ end
 -- that running buff is read: never the injection action, the pocketable item
 -- or the ability cooldown. Its remaining time is duration() * duration_progress(),
 -- the values the vanilla buff bar shows, which include extensions and server
--- start-time corrections. Stimm Supply (field) variants and the corruption-heal
--- stimm don't carry that id; the field variants have no duration at all.
+-- start-time corrections. Supply variants have a separate warning below;
+-- the corruption-healing injection does not carry the shared id.
 local stimm_family = "syringe_stimm"
 -- An extension must lift the remaining time this far past the threshold to
 -- rearm, so small start-time corrections near the threshold can't warn twice.
 local stimm_rearm_margin = 1
 GameplayAlerts.stimm_rearm_margin = stimm_rearm_margin
+
+local function buff_remaining(buff, duration)
+    local progress = buff:duration_progress()
+    if type(duration) == "number" and duration > 0 and duration < math.huge
+        and type(progress) == "number" and progress == progress then
+        return duration * math.max(0, math.min(1, progress))
+    end
+end
 
 local function read_stimm(extension)
     local buffs = extension:buffs()
@@ -646,13 +692,10 @@ local function read_stimm(extension)
     for _, buff in pairs(buffs) do
         local template = type(buff) == "table" and type(buff.template) == "function" and buff:template()
         if type(template) == "table" and template.unique_buff_id == stimm_family and not buff:finished() then
-            local duration, progress = buff:duration(), buff:duration_progress()
-            if type(duration) == "number" and duration > 0 and duration < math.huge
-                and type(progress) == "number" and progress == progress then
-                local left = duration * math.max(0, math.min(1, progress))
-                if not remaining or left > remaining then
-                    found, remaining, name, found_duration = buff, left, template.name, duration
-                end
+            local duration = buff:duration()
+            local left = buff_remaining(buff, duration)
+            if left and (not remaining or left > remaining) then
+                found, remaining, name, found_duration = buff, left, template.name, duration
             end
         end
     end
@@ -699,12 +742,113 @@ function GameplayAlerts.stimm(state, extension, threshold, enabled)
     return alert
 end
 
+-- The base Supply buff and the three combat syringe variants. The single-use
+-- corruption-healing variant and auxiliary talent buffs do not define the
+-- lifetime of the ongoing Supply benefits.
+local supply_buffs = {
+    syringe_broker_buff_stimm_field = true,
+    syringe_power_boost_buff_stimm_field = true,
+    syringe_speed_boost_buff_stimm_field = true,
+    syringe_ability_boost_buff_stimm_field = true,
+}
+
+-- Normal Supply is externally removed when the recipient leaves or the job
+-- ends. Only the server has the job's real clock and recipient-to-buff mapping.
+-- Fast Acting fields gain a duration on the buff itself when it starts lingering.
+local function field_remaining(extension, unit, manager, buff)
+    if extension._is_server ~= true or not manager then
+        return
+    end
+    local system = manager:system("proximity_system")
+    local fields = system and system:unit_to_extension_map()
+    for _, proximity in pairs(fields or {}) do
+        if proximity.has_job then
+            local has_job, job = proximity:has_job()
+            if has_job and job.__class_name == "ProximityBrokerStimmField" and job._started
+                and not job._linger_time and not job:is_job_canceled() then
+                local recipient = job._units_in_proximity[unit]
+                if recipient and recipient.buff_extension == extension then
+                    for _, data in ipairs(recipient.buff_datas) do
+                        if data.local_id and extension._buffs_by_index[data.local_id] == buff then
+                            local ends_at = job._start_time + job._life_time
+                            local left = ends_at - job._current_t
+                            if left >= 0 and left < math.huge then
+                                return left, ends_at
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Use the latest verified expiry across all active Supply buffs. If any lacks
+-- a timer, we cannot know when the recipient's last Supply benefit will end.
+local function read_supply(extension, unit, manager)
+    local remaining, ends_at = 0, nil
+    for _, buff in pairs(extension:buffs()) do
+        local template = buff:template()
+        if supply_buffs[template.name] and not buff:finished() then
+            local duration = buff:duration()
+            local left, expiry
+            if duration == nil then
+                left, expiry = field_remaining(extension, unit, manager, buff)
+            else
+                left = buff_remaining(buff, duration)
+                expiry = left and buff:start_time() + duration
+            end
+            if left == nil or type(expiry) ~= "number" or not (math.abs(expiry) < math.huge) then
+                return
+            end
+            if left > remaining then
+                remaining, ends_at = left, expiry
+            end
+        end
+    end
+    return remaining > 0 and remaining or nil, ends_at
+end
+
+function GameplayAlerts.stimm_supply(state, extension, threshold, enabled, unit, manager)
+    threshold = math.max(1, math.min(10, tonumber(threshold) or 3))
+    if extension and state.extension ~= extension then
+        state.extension, state.remaining, state.warned_until = extension, nil, nil
+    end
+    local ok, remaining, expires_at
+    if enabled and extension then
+        ok, remaining, expires_at = pcall(read_supply, extension, unit, manager)
+    end
+    local alert
+    if not ok or not remaining then
+        remaining, state.armed = nil, false
+    elseif not state.remaining or threshold ~= state.threshold then
+        -- Joining, entering a field late or receiving a timer correction
+        -- inside the warning window is a silent baseline.
+        state.armed = remaining > threshold
+    elseif state.armed and remaining <= threshold then
+        state.armed = false
+        -- A longer overlapping/renewed effect can rearm the warning. Do not
+        -- warn again if it goes away and exposes the same earlier expiry.
+        if not state.warned_until or expires_at > state.warned_until + stimm_rearm_margin then
+            state.warned_until = expires_at
+            alert = "live_stimm_supply"
+        end
+    elseif not state.armed and remaining > threshold + stimm_rearm_margin then
+        state.armed = true
+    end
+    state.remaining, state.threshold = remaining, threshold
+    return alert
+end
+
 -- One live message on screen. A new decoder interruption can replace any
 -- active message, including a previous TASK from a different interruption.
 -- STIM and DODGE are time-sensitive, while ammunition warnings can wait.
-local priority = {live_task = 12, live_broken = 9, live_toughness = 6, live_stimm = 5.5, live_dodge = 5.25,
-    live_low_mag = 5, live_low_ammo = 4, live_ability = 3, live_dog = 2, live_blitz = 1, live_toughness_recovered = 0.5}
+local priority = {live_task = 12, live_broken = 9, live_toughness = 6, live_stimm = 5.5, live_stimm_supply = 5.5,
+    live_dodge = 5.25, live_low_mag = 5, live_low_ammo = 4, live_ability = 3, live_stimm_ready = 2.5,
+    live_dog = 2, live_blitz = 1, live_toughness_recovered = 0.5}
 GameplayAlerts.priority = priority
+local readiness = {live_ability = true, live_stimm_ready = true, live_dog = true}
+GameplayAlerts.readiness = readiness
 function GameplayAlerts.select(current, task, mag, reserve, minimum_visible, toughness, resource, stimm, dodge, recovered)
     local shown = current and priority[current] or 0
     if task then
@@ -737,8 +881,10 @@ function GameplayAlerts.select(current, task, mag, reserve, minimum_visible, tou
         end
         return
     end
-    -- Ability and blitz notices never interrupt anything of equal or higher rank.
-    if resource and (not current or priority[resource] > priority[current]) then
+    -- Readiness notices have equal display protection against each other.
+    -- Higher-priority warnings above can still interrupt them immediately.
+    if resource and (not current or priority[resource] > priority[current])
+        and not (readiness[current] and readiness[resource]) then
         return resource
     end
     if recovered and not current then
