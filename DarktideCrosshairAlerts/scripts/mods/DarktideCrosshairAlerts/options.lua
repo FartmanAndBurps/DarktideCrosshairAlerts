@@ -16,7 +16,8 @@ return {
             { setting_id = "group_appearance", type = "group", sub_widgets = {
                 { setting_id = "alert_color", type = "color", default_value = {255, 255, 245, 107} },
                 { setting_id = "alert_size", type = "numeric", default_value = 23, range = {14, 48} },
-                { setting_id = "alert_offset", type = "numeric", default_value = 60, range = {30, 250} },
+                { setting_id = "alert_offset", type = "numeric", default_value = 60, range = {-250, 250} },
+                { setting_id = "alert_offset_x", type = "numeric", default_value = 0, range = {-500, 500} },
                 { setting_id = "category_colors", type = "checkbox", default_value = true },
                 { setting_id = "alert_display", type = "dropdown", default_value = "icon_text", options = {
                     { text = "alert_display_text", value = "text" },
@@ -35,6 +36,7 @@ return {
                     { setting_id = "mag_threshold", type = "numeric", default_value = 20, range = {1, 100} },
                     { setting_id = "mag_min_rounds", type = "numeric", default_value = 1, range = {0, 5} },
                     { setting_id = "live_low_mag_duration", type = "numeric", default_value = 2.5, range = {1, 6}, decimals_number = 1, step_size_value = 0.5 },
+                    { setting_id = "mag_on_swap", type = "checkbox", default_value = false },
                 } },
                 { setting_id = "live_low_ammo", type = "checkbox", default_value = true, sub_widgets = {
                     { setting_id = "reserve_threshold", type = "numeric", default_value = 25, range = {1, 100} },

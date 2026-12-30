@@ -358,12 +358,77 @@ function AlertHud:stimm_candidate(gameplay, buff_extension, unit, manager, t)
     return self._stimm_pending and "live_stimm" or supply.pending and "live_stimm_supply"
 end
 
-function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, ability_extension, buff_extension, weapon_extension)
-    local gameplay = mod.gameplay_alerts
-    if not gameplay or (self._next_sample and t < self._next_sample) then
+local function cancel_swap_reminder(ammo)
+    local pending = ammo.mag_pending
+    if pending and pending.swap_until then
+        pending.swap_until = nil
+        if not pending.shot_until then
+            ammo.mag_pending = nil
+            ammo.mag_decision = "swap reminder cancelled"
+        end
+    end
+end
+
+-- A shot and a later draw share one RELOAD, but each has ten seconds to
+-- reach the screen. Showing either one satisfies both reasons.
+local function update_pending_reload(ammo, t, enabled, shot, new_draw)
+    if not enabled then
+        ammo.mag_pending = nil
+        ammo.mag_decision = "toggle disabled"
         return
     end
-    self._next_sample = t + 0.10
+    if shot then
+        -- A new shot outlasts any older reminder and survives stowing.
+        ammo.mag_pending = {shot_until = t + ammo_validity}
+        ammo.mag_decision = "queued by threshold crossing"
+        return true
+    end
+
+    if new_draw or ammo.wielded_slot ~= ammo.slot then
+        cancel_swap_reminder(ammo)
+    end
+    local pending = ammo.mag_pending
+    if pending then
+        if pending.shot_until and t >= pending.shot_until then
+            pending.shot_until = nil
+        end
+        if pending.swap_until and t >= pending.swap_until then
+            pending.swap_until = nil
+        end
+        if not pending.shot_until and not pending.swap_until then
+            ammo.mag_pending = nil
+            ammo.mag_decision = "expired while deferred"
+        end
+    end
+    if new_draw and ammo.mag_low and not ammo.reloading then
+        pending = ammo.mag_pending or {}
+        pending.swap_until = t + ammo_validity
+        ammo.mag_pending = pending
+        ammo.mag_sample = "low magazine on weapon swap"
+        ammo.mag_decision = "queued on weapon swap"
+        return true
+    end
+end
+
+function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, ability_extension, buff_extension, weapon_extension)
+    local gameplay = mod.gameplay_alerts
+    if not gameplay then
+        return
+    end
+    local ammo = self._ammo_state
+    local mag_enabled = mod:get("live_low_mag")
+    local swap_enabled = mag_enabled and mod:get("mag_on_swap")
+    if not swap_enabled then
+        ammo.wield_event = nil
+        cancel_swap_reminder(ammo)
+    end
+    if self._next_sample and t < self._next_sample then
+        if not swap_enabled or not gameplay.swap_due(ammo, unit_data) then
+            return
+        end
+    else
+        self._next_sample = t + 0.10
+    end
 
     local manager = Managers and Managers.state and Managers.state.extension
     -- TASK is offered from a single slot while a device still needs a restart.
@@ -385,14 +450,13 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
     end
     local dodge = gameplay.dodge(self._dodge_state, unit, unit_data, weapon_extension, buff_extension, loadout,
         mod:get("live_dodge"))
-    local ammo = self._ammo_state
-    local mag_enabled, reserve_enabled = mod:get("live_low_mag"), mod:get("live_low_ammo")
-    local mag, reserve
+    local reserve_enabled = mod:get("live_low_ammo")
+    local mag, reserve, drew_weapon
     if mag_enabled or reserve_enabled or mod:get("reserve_diagnostics") or mod:get("mag_diagnostics") then
-        mag, reserve = gameplay.ammo(ammo, unit_data,
-            mod:get("mag_threshold"), mod:get("reserve_threshold"), loadout, mod:get("mag_min_rounds"))
+        mag, reserve, drew_weapon = gameplay.ammo(ammo, unit_data,
+            mod:get("mag_threshold"), mod:get("reserve_threshold"), loadout, mod:get("mag_min_rounds"), swap_enabled)
     else
-        ammo.slot, ammo.equipped = nil, false
+        ammo.slot, ammo.wielded_slot, ammo.equipped = nil, nil, false
     end
 
     if not reserve_enabled then
@@ -417,19 +481,14 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
         ammo.reserve_outcome = "expired while deferred"
     end
 
-    if not mag_enabled then
-        ammo.mag_pending_until = nil
-        ammo.mag_decision = "toggle disabled"
-    elseif mag then
-        ammo.mag_pending_until = t + ammo_validity
-        ammo.mag_decision = "queued by threshold crossing"
-    elseif ammo.mag_pending_until and t >= ammo.mag_pending_until then
-        ammo.mag_pending_until = nil
-        ammo.mag_decision = "expired while deferred"
-    end
+    local new_draw = swap_enabled and drew_weapon
+    local newly_queued_mag = update_pending_reload(ammo, t, mag_enabled, mag, new_draw)
 
+    -- A round trip between frames ends the previous reminder, even if the
+    -- player has already returned to the very same weapon.
     local live = self._live
     if live and (live.key == "live_low_mag" or live.key == "live_low_ammo") and (not ammo.equipped
+        or new_draw
         or live.slot ~= ammo.slot or live.template ~= ammo.template or live.item ~= ammo.item) then
         if live.key == "live_low_ammo" then
             pause_reserve(ammo, live, t, "hidden while ranged weapon is stowed")
@@ -447,12 +506,12 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
     -- A waiting RELOAD is held while the player is already reloading (M3, 0.9.2).
     -- It keeps its expiry; a reload that refills the magazine cancels it, and an
     -- interrupted one leaves it to show if it is still valid.
-    local mag_held = ammo.mag_pending_until and ammo.reloading
+    local mag_held = ammo.mag_pending and ammo.reloading
     if mag_held then
         ammo.mag_decision = "held during reload"
     end
     local key = gameplay.select(current, task,
-        ammo.equipped and ammo.mag_pending_until and not mag_held and "live_low_mag",
+        ammo.equipped and ammo.mag_pending and not mag_held and "live_low_mag",
         ammo.equipped and warning and warning.pending and "live_low_ammo", protected, toughness, resource, stimm,
         dodge, recovered)
     local message = key and alert_label(key)
@@ -468,7 +527,7 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
     self:record_toughness_sample(t)
     self:record_supply_sample(t)
     if not key then
-        if mag and ammo.mag_pending_until then
+        if newly_queued_mag then
             ammo.mag_decision = "deferred by current alert"
         end
         self:record_mag_sample(t)
@@ -514,11 +573,12 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
         next_alert.expires_at = t + warning.duration - warning.elapsed
         ammo.reserve_outcome = warning.elapsed > 0 and "resumed" or "emitted"
     elseif key == "live_low_mag" then
-        ammo.mag_pending_until = nil
+        next_alert.from_swap = not ammo.mag_pending.shot_until
+        ammo.mag_pending = nil
         ammo.mag_decision = "emitted"
         ammo.mag_last_alert = t
     end
-    if key ~= "live_low_mag" and mag and ammo.mag_pending_until then
+    if key ~= "live_low_mag" and newly_queued_mag then
         ammo.mag_decision = "deferred by " .. message
     end
     self._live = next_alert
@@ -553,7 +613,7 @@ function AlertHud:record_mag_sample(t)
     local ammo = self._ammo_state
     local summary = string.format("%s %s/%s %s%s", ammo.slot or "-",
         tostring(ammo.mag or "-"), tostring(ammo.max_mag or "-"), ammo.mag_sample or "no data",
-        ammo.mag_pending_until and " (pending)" or "")
+        ammo.mag_pending and " (pending)" or "")
     local history = self._mag_history or {}
     self._mag_history = history
     if history[#history] and history[#history].summary == summary then
@@ -949,6 +1009,9 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
         self:clear_preview()
         self._live = nil
         self._dodge_state.remaining = nil
+        local ammo = self._ammo_state
+        ammo.wielded_slot, ammo.wield_event = nil, nil
+        cancel_swap_reminder(ammo)
         -- The optional Cartel Stimm notice requires continuous player control.
         self._ability_state.pocketable = nil
         self._last_ready_notice = nil
@@ -972,7 +1035,8 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
         self._tracked_unit = unit
     end
     local live = self._live
-    if live and (not mod:get(live.key) or (live.expires_at and t >= live.expires_at)) then
+    if live and (not mod:get(live.key) or (live.from_swap and not mod:get("mag_on_swap"))
+        or (live.expires_at and t >= live.expires_at)) then
         self._live = nil
     end
     self:sample_live(unit, unit_data, t, loadout, toughness_extension, ability_extension, buff_extension, weapon_extension)
@@ -1030,7 +1094,7 @@ function AlertHud:draw(dt, t, ui_renderer, render_settings, input_service)
     end
     text_color[2], text_color[3], text_color[4] = color[2], color[3], color[4]
     layout(widget, style_key, preview.message, font_size, opacity, color, ui_renderer)
-    self:set_scenegraph_position("alert", 0, mod:get("alert_offset"), 5)
+    self:set_scenegraph_position("alert", mod:get("alert_offset_x") or 0, mod:get("alert_offset"), 5)
     AlertHud.super.draw(self, dt, t, ui_renderer, render_settings, input_service)
 end
 

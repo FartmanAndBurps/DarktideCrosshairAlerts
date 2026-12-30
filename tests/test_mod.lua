@@ -37,6 +37,11 @@ function mod:hook_require(path, callback)
     end
 end
 function mod:hook_safe(target, name, callback)
+    if name == "on_slot_wielded" then
+        self.wield_hook_count = (self.wield_hook_count or 0) + 1
+        self.wield_callback = callback
+        return
+    end
     if name == "stop" then
         -- Grenade and ammunition pickup markers.
         self.pickup_hooks = self.pickup_hooks or {}
@@ -170,7 +175,7 @@ assert(data.options.widgets[8].setting_id == "group_stimm" and #options.group_st
 assert(settings.live_stimm == true and settings.stimm_threshold == 3 and settings.live_stimm_supply == false
     and settings.live_stimm_ready == true)
 -- 0.8.0: one display-mode dropdown under Appearance, Icon + text by default.
-assert(options.group_appearance.sub_widgets[5].setting_id == "alert_display" and settings.alert_display == "icon_text")
+assert(options.group_appearance.sub_widgets[6].setting_id == "alert_display" and settings.alert_display == "icon_text")
 assert(options.alert_display.type == "dropdown" and #options.alert_display.options == 3)
 for _, option in ipairs(options.alert_display.options) do
     assert(mod:localize(option.text) ~= option.text and (option.value == "text" or option.value == "icon" or option.value == "icon_text"))
@@ -186,7 +191,7 @@ for key in pairs(mod.strings) do
 end
 assert(#options.group_testing.sub_widgets == 5)
 -- One category-colour toggle under Appearance, on by default; the saved colour stays the TASK/preview colour.
-assert(options.group_appearance.sub_widgets[4].setting_id == "category_colors" and settings.category_colors == true)
+assert(options.group_appearance.sub_widgets[5].setting_id == "category_colors" and settings.category_colors == true)
 assert(settings.live_ability and settings.live_blitz and settings.live_dog and settings.ability_alert_duration == 2
     and not settings.ability_diagnostics)
 assert(#options.group_abilities.sub_widgets == 4 and options.group_testing.sub_widgets[5].setting_id == "ability_diagnostics")
@@ -244,6 +249,31 @@ assert(options.alert_color.type == "color" and table.concat(settings.alert_color
 assert(settings.live_task_duration == 5 and settings.live_low_mag_duration == 2.5
     and settings.live_low_ammo_duration == 2.5 and not settings.reserve_diagnostics)
 assert(settings.reserve_threshold == 25 and settings.mag_threshold == 20 and not settings.mag_diagnostics)
+assert(options.live_low_mag.sub_widgets[4] == options.mag_on_swap and options.mag_on_swap.type == "checkbox")
+assert(options.group_appearance.sub_widgets[4] == options.alert_offset_x and options.alert_offset_x.type == "numeric")
+assert(settings.alert_offset_x == 0 and settings.mag_on_swap == false)
+assert(options.alert_offset_x.range[1] == -500 and options.alert_offset_x.range[2] == 500)
+assert(options.group_appearance.sub_widgets[3] == options.alert_offset and options.alert_offset.type == "numeric")
+assert(mod:localize("alert_offset") == "Vertical offset")
+assert(options.alert_offset.range[1] == -250 and options.alert_offset.range[2] == 250)
+-- A 1.1.1 upgrade keeps the saved position, thresholds and LOW MAG choice.
+settings.alert_offset, settings.mag_threshold, settings.mag_min_rounds, settings.live_low_mag = 73, 33, 2, false
+settings.alert_offset_x, settings.mag_on_swap = nil, nil
+options = {}
+register_widgets(data.options.widgets, 0)
+assert(settings.alert_offset_x == 0 and settings.alert_offset == 73 and settings.mag_on_swap == false)
+assert(not settings.live_low_mag and settings.mag_threshold == 33 and settings.mag_min_rounds == 2)
+settings.mag_threshold, settings.mag_min_rounds, settings.live_low_mag = 20, 1, true
+settings.alert_offset_x, settings.mag_on_swap = -125, true
+-- Keep dev.1's zero and positive positions as well as saved offsets above centre.
+for _, y in ipairs({0, 60, 250, -60, -250}) do
+    settings.alert_offset = y
+    options = {}
+    register_widgets(data.options.widgets, 0)
+    assert(settings.alert_offset == y and settings.alert_offset_x == -125 and settings.mag_on_swap)
+end
+settings.alert_offset, settings.alert_offset_x, settings.mag_on_swap = 60, 0, false
+print("PASS: swap and position controls, defaults, upgrade and saved values")
 -- Model an upgrading player whose stored reserve threshold is still 15%.
 settings.reserve_threshold = 15
 dofile(paths.mod_script .. ".lua")
@@ -509,8 +539,9 @@ local base = {
         self.rendered = rendered
     end,
     destroy = function() end,
-    set_scenegraph_position = function(self, _, x, y)
-        assert(x == 0 and y == settings.alert_offset)
+    set_scenegraph_position = function(self, node, x, y, z)
+        assert(node == "alert" and x == (settings.alert_offset_x or 0) and y == settings.alert_offset and z == 5)
+        self.alert_x, self.alert_y = x, y
     end,
 }
 function class() return setmetatable({super = base}, {__index = base}) end
@@ -727,6 +758,23 @@ local saved_color = {255, 240, 110, 160}
 settings.alert_color = saved_color
 settings.alert_size, settings.alert_offset = 23, 68
 frame(10, 255)
+assert(hud.alert_x == 0 and hud.alert_y == 68)
+settings.alert_offset_x, settings.alert_offset = -150, 0
+frame(11, 255)
+assert(hud.alert_x == -150 and hud.alert_y == 0)
+settings.alert_offset_x = 200
+frame(12, 255)
+assert(hud.alert_x == 200 and hud.alert_y == 0 and hud._preview.started_at == 10)
+for y = -250, 250 do
+    settings.alert_offset = y
+    frame(12.1 + (y + 250) / 1000, 255)
+    assert(hud.alert_x == 200 and hud.alert_y == y and hud._preview.started_at == 10)
+end
+print("PASS: all 501 vertical positions, unchanged horizontal offset and continuous held preview")
+settings.alert_offset_x, settings.alert_offset = nil, 68
+frame(13, 255)
+assert(hud.alert_x == 0 and hud.alert_y == 68)
+settings.alert_offset_x = 0
 frame(300, 255)
 check_rgb("240,110,160")
 assert(widget.style.label.font_size == 23 and saved_color[1] == 255)
@@ -759,7 +807,7 @@ frame(306)
 assert(not hud._preview)
 hud:destroy()
 assert(not mod.preview_element)
-print("PASS: text-only fixed anchor, fades, expiry, persistent preview and lifecycle")
+print("PASS: live preview positioning, fades, expiry, persistent preview and lifecycle")
 
 function mod:test_live_hud(device, map, ammo_components, slot)
     local holder = {}
@@ -900,6 +948,302 @@ function mod:test_ammo_timelines(device, map, ammo_components, slot, template)
     frame(1.6)
     wield("slot_secondary", template)
     frame(1.8)
+
+    -- The optional reminder shares RELOAD's presentation and priority. Start
+    -- with a low baseline on a new unit, without an earlier threshold crossing.
+    settings.mag_on_swap = true
+    settings.live_low_mag_duration = 1.5
+    unit = {}
+    slot.clips[1] = 2
+    frame(2.0)
+    wield("slot_secondary", template, "action_unwield")
+    frame(2.2)
+    inventory.wielded_slot = "slot_primary" -- Action still belongs to the gun.
+    frame(2.4)
+    wield("slot_secondary", template)
+    frame(2.6) -- Cancelled switch.
+    wield("slot_primary", melee)
+    frame(2.8)
+    wield("slot_secondary", template, "action_wield")
+    frame(3.0, "RELOAD")
+    assert(live_hud._live.from_swap and live_hud._ammo_state.mag_sample == "low magazine on weapon swap")
+    wield("slot_secondary", template)
+    frame(3.2, "RELOAD")
+    assert(live_hud._live.started_at == 3.0 and not live_hud._ammo_state.mag_pending)
+    slot.clips[1] = 1
+    frame(4.4, "RELOAD")
+    frame(4.8)
+    frame(6.0) -- Still low, still wielded.
+    wield("slot_primary", melee)
+    frame(6.2)
+    wield("slot_secondary", template)
+    frame(6.4, "RELOAD") -- A second draw is a new reminder.
+    settings.mag_on_swap = false
+    frame(6.5)
+    settings.mag_on_swap = true
+    frame(6.7) -- Enabling while already low is silent.
+    settings.live_low_mag = false
+    wield("slot_primary", melee)
+    frame(6.9)
+    wield("slot_secondary", template)
+    frame(7.1) -- LOW MAG is the parent toggle.
+    settings.live_low_mag = true
+    frame(7.3)
+    wield("slot_primary", melee)
+    frame(7.5)
+    disabled.is_disabled = true
+    frame(7.7)
+    disabled.is_disabled = false
+    wield("slot_secondary", template)
+    frame(7.9) -- Regaining control is not a draw.
+    wield("slot_primary", melee)
+    frame(8.1)
+    unit = {}
+    wield("slot_secondary", template)
+    frame(8.3) -- Nor is spawning with the gun equipped.
+
+    -- An actual shot on the first stable sample gets one normal RELOAD.
+    reset()
+    wield("slot_primary", melee)
+    frame(0.2)
+    slot.clips[1] = 2
+    wield("slot_secondary", template, "action_shoot")
+    frame(0.4, "RELOAD")
+    assert(not live_hud._live.from_swap and not live_hud._ammo_state.mag_pending)
+    settings.mag_on_swap = false
+    frame(1.6, "RELOAD")
+    frame(3.0)
+
+    -- An older shot waiting behind TASK wins over a new swap reminder.
+    settings.mag_on_swap = true
+    reset()
+    device.interrupted = true
+    frame(0.2, "TASK")
+    slot.clips[1] = 1
+    frame(0.4, "TASK")
+    local crossing = live_hud._ammo_state.mag_pending
+    wield("slot_primary", melee)
+    frame(0.6, "TASK")
+    wield("slot_secondary", template)
+    frame(0.8, "TASK")
+    assert(crossing and crossing.shot_until == 10.4 and crossing.swap_until == 10.8)
+    assert(live_hud._ammo_state.mag_pending == crossing)
+    settings.mag_on_swap = false
+    frame(5.4, "RELOAD")
+    frame(8.0)
+
+    -- A second TASK blocks a redraw just before an older shot warning
+    -- expires. The newer reminder must still be usable after the first 10 s.
+    local function delayed_redraw()
+        settings.mag_on_swap = true
+        reset()
+        device.interrupted = true
+        frame(0.2, "TASK")
+        slot.clips[1] = 2
+        frame(0.4, "TASK") -- Shot expires at 10.4.
+        device.interrupted = false
+        wield("slot_primary", melee, "action_wield")
+        frame(0.6, "TASK")
+        frame(5.3)
+        device.interrupted = true
+        frame(8.0, "TASK")
+        wield("slot_secondary", template, "action_wield")
+        frame(10.2, "TASK") -- Fresh draw expires at 20.2.
+        wield("slot_secondary", template)
+    end
+    delayed_redraw()
+    frame(10.5, "TASK")
+    frame(13.1, "RELOAD")
+    assert(live_hud._live.from_swap and not live_hud._ammo_state.mag_pending)
+    frame(15.7)
+    delayed_redraw()
+    settings.mag_on_swap = false
+    frame(10.22, "TASK")
+    settings.mag_on_swap = true
+    frame(10.5, "TASK")
+    frame(13.1) -- Cancelling the reminder must not extend the old shot.
+    delayed_redraw()
+    wield("slot_primary", melee, "action_wield")
+    frame(10.23, "TASK")
+    assert(live_hud._ammo_state.mag_pending)
+    frame(10.5, "TASK")
+    assert(not live_hud._ammo_state.mag_pending)
+    delayed_redraw()
+    disabled.is_disabled = true
+    frame(10.22)
+    disabled.is_disabled = false
+    frame(10.5)
+    frame(13.1)
+    delayed_redraw()
+    slot.clips[1] = 6
+    frame(10.5, "TASK")
+    frame(13.1)
+    delayed_redraw()
+    frame(20.3) -- Neither reason is valid now.
+    assert(not live_hud._ammo_state.mag_pending)
+    print("PASS: overlapping RELOAD deadlines in " .. settings.alert_display .. ", expiry, cancellation and no duplicate")
+
+    local function blocked_draw()
+        settings.mag_on_swap = true
+        reset()
+        unit = {}
+        slot.clips[1] = 1
+        wield("slot_primary", melee)
+        frame(0.2)
+        device.interrupted = true
+        wield("slot_secondary", template)
+        frame(0.4, "TASK")
+        assert(live_hud._ammo_state.mag_pending.swap_until and not live_hud._ammo_state.mag_pending.shot_until)
+    end
+    blocked_draw()
+    wield("slot_secondary", template, "action_unwield")
+    frame(0.6, "TASK")
+    wield("slot_secondary", template)
+    frame(0.8, "TASK") -- Cancelling a switch preserves the reminder.
+    frame(5.6, "RELOAD")
+    frame(8.2)
+    blocked_draw()
+    frame(10.5) -- A blocked draw is discarded after the usual 10 seconds.
+    assert(not live_hud._ammo_state.mag_pending)
+    blocked_draw()
+    ranged_item = {}
+    frame(0.6, "TASK")
+    frame(5.6) -- A replacement in the same slot resets the baseline.
+    assert(not live_hud._ammo_state.mag_pending)
+    blocked_draw()
+    settings.mag_on_swap = false
+    frame(0.6, "TASK")
+    assert(not live_hud._ammo_state.mag_pending)
+    settings.mag_on_swap = true
+    frame(5.6)
+    blocked_draw()
+    wield("slot_secondary", template, "action_reload_shell")
+    frame(5.6) -- Waiting while reloading.
+    slot.clips[1] = 5
+    wield("slot_secondary", template)
+    frame(5.8)
+    assert(not live_hud._ammo_state.mag_pending)
+    blocked_draw()
+    wield("slot_primary", melee)
+    frame(0.6, "TASK")
+    assert(not live_hud._ammo_state.mag_pending)
+    frame(5.6)
+    blocked_draw()
+    disabled.is_disabled = true
+    frame(0.6)
+    disabled.is_disabled = false
+    frame(0.8)
+    assert(not live_hud._ammo_state.mag_pending)
+
+    -- Even without the hook, neither weapon needs to finish its draw before
+    -- switching back. Several complete swaps can fit inside one 100 ms tick.
+    local function low_gun()
+        reset()
+        unit = {}
+        slot.clips[1] = 1
+        frame(0.2)
+    end
+    low_gun()
+    local due = live_hud._next_sample
+    for i = 1, 3 do
+        local t = 0.2 + i * 0.025
+        wield("slot_primary", melee, "action_wield")
+        frame(t - 0.01)
+        wield("slot_secondary", template, "action_wield")
+        frame(t, "RELOAD")
+        assert(live_hud._live.from_swap and live_hud._live.started_at == t)
+        assert(live_hud._next_sample == due and not live_hud._ammo_state.mag_pending)
+    end
+    frame(0.31, "RELOAD")
+    frame(2.8)
+
+    -- The local post-hook also covers a round trip between two rendered
+    -- frames. Ignore other players and duplicate reports of the same slot.
+    if not self.wield_callback then
+        local register = assert(self.require_callbacks["scripts/extension_systems/weapon/player_unit_weapon_extension"])
+        local weapon_class = {on_slot_wielded = function() end}
+        register({})
+        register(weapon_class)
+        register(weapon_class)
+        assert(self.wield_hook_count == 1)
+    end
+    low_gun()
+    local weapon = {_unit = unit}
+    local function report(name)
+        self.wield_callback(weapon, name)
+    end
+    self.wield_callback({_unit = {}}, "slot_primary")
+    report("none")
+    report("slot_secondary")
+    frame(0.21)
+    assert(not live_hud._ammo_state.wield_event)
+    report("slot_primary")
+    report("slot_secondary")
+    report("slot_secondary")
+    frame(0.22, "RELOAD")
+    report("slot_secondary")
+    frame(0.23, "RELOAD")
+    assert(live_hud._live.started_at == 0.22 and not live_hud._ammo_state.mag_pending)
+    report("slot_primary")
+    report("slot_secondary")
+    frame(0.24, "RELOAD")
+    assert(live_hud._live.started_at == 0.24 and not live_hud._ammo_state.mag_pending)
+    wield("slot_primary", melee, "action_wield")
+    report("slot_primary")
+    frame(0.25)
+    inventory.wielded_slot = "slot_secondary" -- The old action is still attached.
+    report("slot_secondary")
+    frame(0.26)
+    frame(0.31)
+    wield("slot_secondary", template, "action_wield")
+    frame(0.32, "RELOAD")
+    assert(live_hud._live.started_at == 0.32 and not live_hud._ammo_state.wield_event)
+    frame(2.83)
+    report("slot_primary")
+    report("slot_secondary")
+    settings.mag_on_swap = false
+    frame(2.84)
+    settings.mag_on_swap = true
+    frame(2.85)
+    frame(3.0)
+
+    -- A new draw gets its own deadline, even behind TASK. A refill or a
+    -- reload between frames must not bring back the previous reminder.
+    blocked_draw()
+    weapon._unit = unit
+    local first_expiry = live_hud._ammo_state.mag_pending.swap_until
+    local function round_trip()
+        report("slot_primary")
+        report("slot_secondary")
+    end
+    round_trip()
+    frame(0.43, "TASK")
+    local second = live_hud._ammo_state.mag_pending
+    assert(not second.shot_until and second.swap_until > first_expiry)
+    frame(5.5, "RELOAD")
+    assert(not live_hud._ammo_state.mag_pending)
+    slot.clips[1] = 6
+    round_trip()
+    frame(5.51)
+    slot.clips[1] = 1
+    wield("slot_secondary", template, "action_wield")
+    round_trip()
+    frame(5.52, "RELOAD")
+    assert(live_hud._live.from_swap)
+    wield("slot_secondary", template, "action_reload_shell")
+    round_trip()
+    frame(5.53)
+    wield("slot_secondary", template)
+    frame(5.7)
+    settings.live_low_mag = false
+    round_trip()
+    frame(5.75)
+    settings.live_low_mag = true
+    frame(5.85)
+    assert(not live_hud._ammo_state.wield_event and not live_hud._ammo_state.mag_pending)
+    print("PASS: rapid swaps in " .. settings.alert_display .. ", draw animation, between-frame swaps, delayed action, duplicate and remote events")
+    settings.mag_on_swap = false
+    print("PASS: RELOAD on swap in " .. settings.alert_display .. ", repeated draws, toggles, player resets, priority, cancellation and one notice per draw")
 
     reset()
     slot.clips[1] = 3
@@ -1982,7 +2326,7 @@ function mod:test_audit_regressions(device, map, ammo_components, slot, template
     frame(40.5)
     action.current_action_name = "none"
     frame(40.7) -- The reload refilled the magazine: cancelled.
-    assert(hud._ammo_state.mag_pending_until == nil and hud._ammo_state.mag_decision == "pending cancelled: magazine recovered")
+    assert(hud._ammo_state.mag_pending == nil and hud._ammo_state.mag_decision == "pending cancelled: magazine recovered")
     frame(41)
     -- An interrupted reload leaves the warning to show while it is still valid.
     slot.clips[1] = 8
@@ -2704,11 +3048,15 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
         return hud._widgets_by_name.alert
     end
     local function all_modes(label)
+        local saved_x, saved_y = settings.alert_offset_x, settings.alert_offset
         for _, mode in ipairs({"text", "icon", "icon_text"}) do
             settings.alert_display = mode
             local hud = new_hud()
             for i, alert in ipairs(alerts) do
+                settings.alert_offset_x = i % 2 == 0 and -500 or 500
+                settings.alert_offset = (i % 3 - 1) * 250
                 local widget = show(hud, alert[1], alert[2], i * 10)
+                assert(hud.alert_x == settings.alert_offset_x and hud.alert_y == settings.alert_offset)
                 assert(table.concat(widget.style.label.text_color, ",", 2, 4) == palette[alert[1]], alert[2])
                 assert(widget.content.marker == nil and widget.style.marker == nil, alert[2] .. " has no underline")
                 hud._live = nil
@@ -2718,6 +3066,7 @@ function mod:test_icon_modes(device, map, ammo_components, slot, template)
             assert(widget.content.icon_texture == nil and hud.rendered.label, label)
             hud:clear_preview()
             hud:destroy()
+            settings.alert_offset_x, settings.alert_offset = saved_x, saved_y
         end
     end
 

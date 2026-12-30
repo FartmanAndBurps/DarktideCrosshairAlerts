@@ -231,6 +231,55 @@ assert(Gameplay.select("live_task", nil, "live_low_mag", "live_low_ammo") == nil
 assert(Gameplay.select(nil, nil, "live_low_mag", "live_low_ammo") == "live_low_mag")
 print("PASS: total-ammunition crossings on shots, invariant reloads, free-transfer dip, swaps, pickups, multi-clip, no-reserve weapons and priorities")
 
+-- A draw needs an actual change of held slot. It doesn't need an earlier shot
+-- or ranged baseline. Keep the threshold and supply signals separate.
+do
+    local function draw(capacity, rounds, threshold, minimum, expected, second_clip)
+        local state = {}
+        local melee = {melee = true}
+        slot.max_mag, slot.clips[1], slot.clips[2], slot.reserve = capacity, rounds, second_clip or 0, 10
+        local function sample_slot(name, held, kind, wanted)
+            inventory.wielded_slot, action.slot_name = name, name
+            action.template, action.current_action_name = held, kind or "none"
+            local mag, supply, drew_weapon = Gameplay.ammo(state, unit_data, threshold, 25, nil, minimum)
+            local low_draw = drew_weapon and state.mag_low and not state.reloading
+            assert(not mag and not supply, "a swap alone caused a threshold crossing")
+            assert((low_draw == true) == (wanted == true), ("%s %d/%d at %d%%, minimum %d"):format(
+                name, rounds, capacity, threshold, minimum))
+        end
+        sample_slot("slot_primary", melee)
+        sample_slot("slot_primary", melee, "action_unwield")
+        sample_slot("slot_secondary", template, "action_wield")
+        sample_slot("slot_secondary", template, "none", expected)
+        sample_slot("slot_secondary", template)
+        sample_slot("slot_secondary", template, "action_wield")
+        sample_slot("slot_secondary", template)
+        sample_slot("slot_luggable", {})
+        sample_slot("slot_secondary", template, "none", expected)
+        sample_slot("slot_grenade_ability", {})
+        sample_slot("slot_secondary", template, "none", expected)
+        sample_slot("slot_primary", melee)
+        sample_slot("slot_secondary", template, "action_reload_shell")
+        sample_slot("slot_secondary", template) -- No delayed prompt after the reload action.
+        sample_slot("slot_primary", melee)
+        Gameplay.ammo(state, nil, threshold, 25, nil, minimum)
+        sample_slot("slot_secondary", template) -- Recovery from an unreadable sample.
+    end
+    draw(10, 2, 20, 1, true)
+    draw(10, 3, 20, 1, false)
+    draw(10, 3, 30, 1, true)
+    draw(10, 1, 20, 1, false, 2) -- Both active clips count.
+    draw(10, 10, 100, 5, false)
+    draw(5, 1, 10, 1, true)
+    draw(5, 1, 10, 0, false)
+    draw(3, 0, 20, 0, true)
+    draw(2, 0, 100, 5, false)
+    draw(1, 0, 100, 5, false)
+    slot.max_mag, slot.clips[1], slot.clips[2], slot.reserve = 10, 1, 0, 50
+    action.template = nil
+    print("PASS: low draws use existing magazine rules, ignore reloads and transient actions, and never create supply crossings")
+end
+
 -- H1 (0.9.2 audit): a 25/100 -> 24/100 crossing in the same sample as a reload
 -- starting was suppressed and then lost, because the reload sample became the
 -- baseline. The last stable total is now kept through the reload.

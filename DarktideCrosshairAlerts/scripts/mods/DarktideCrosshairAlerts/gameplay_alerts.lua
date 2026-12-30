@@ -78,24 +78,68 @@ end
 -- interfaces, the HUD can still render previews and decoder alerts.
 local Ammo, WeaponTemplate
 
-local function stable_weapon_action(slot, action)
+local function stable_weapon_action(slot, action, allow_wield)
     return slot and action and action.slot_name == slot and action.template_name ~= "none"
-        and action.current_action_name ~= "action_wield" and action.current_action_name ~= "action_unwield"
+        and (allow_wield or action.current_action_name ~= "action_wield") and action.current_action_name ~= "action_unwield"
 end
 
-local function ammo_snapshot(unit_data, loadout)
+-- on_slot_wielded has already selected the new action template when the
+-- post-hook runs. Only remember the latest change. Two swaps between draws
+-- can return to the same gun without a single HUD frame showing melee.
+local hooked_weapons = setmetatable({}, {__mode = "k"})
+mod:hook_require("scripts/extension_systems/weapon/player_unit_weapon_extension", function(class)
+    if type(class) ~= "table" or type(class.on_slot_wielded) ~= "function" or hooked_weapons[class] then
+        return
+    end
+    mod:hook_safe(class, "on_slot_wielded", function(weapon, slot)
+        local hud = mod.preview_element
+        if not hud or not hud._tracked_unit or hud._tracked_unit ~= weapon._unit
+            or type(slot) ~= "string" or slot == "none" or not mod:get("mag_on_swap") or not mod:get("live_low_mag") then
+            return
+        end
+        local state = hud._ammo_state
+        state.has_wield_hook = true
+        local previous = state.wield_event and state.wield_event.slot or state.wielded_slot
+        if previous ~= slot then
+            state.wield_event = {slot = slot, previous = previous}
+        end
+    end)
+    hooked_weapons[class] = true
+end)
+
+-- Between the regular 100 ms checks, only wake the alert selector for a
+-- confirmed change. Fall back to the inventory if the hook isn't available.
+local function changed_slot(state, unit_data)
+    local inventory = unit_data:read_component("inventory")
+    local slot = inventory and inventory.wielded_slot
+    local event = state.wield_event
+    if not slot or slot == "none" or (event and event.slot ~= slot) or (not event and state.wielded_slot == slot) then
+        return false
+    end
+    return slot == "slot_luggable" or stable_weapon_action(slot, unit_data:read_component("weapon_action"), true)
+end
+
+function GameplayAlerts.swap_due(state, unit_data)
+    if not state.wield_event and (state.has_wield_hook or not state.wielded_slot) then
+        return false
+    end
+    local ok, changed = pcall(changed_slot, state, unit_data)
+    return ok and changed
+end
+
+local function ammo_snapshot(unit_data, loadout, allow_wield)
     Ammo = Ammo or require("scripts/utilities/ammo")
     WeaponTemplate = WeaponTemplate or require("scripts/utilities/weapon/weapon_template")
     local inventory = unit_data:read_component("inventory")
     local slot = inventory and inventory.wielded_slot
     if slot == "slot_luggable" then
-        return "luggable"
+        return "luggable", slot
     end
     local action = unit_data:read_component("weapon_action")
     if not slot or not action then
         return
     end
-    if not stable_weapon_action(slot, action) then
+    if slot == "none" or not stable_weapon_action(slot, action, allow_wield) then
         return "switching"
     end
     local template = WeaponTemplate.current_weapon_template(action)
@@ -103,11 +147,11 @@ local function ammo_snapshot(unit_data, loadout)
         return
     end
     if WeaponTemplate.is_melee(template) then
-        return "melee"
+        return "melee", slot
     end
     if not WeaponTemplate.is_ranged(template)
         or not (template.hud_configuration and template.hud_configuration.uses_ammunition) then
-        return
+        return "other", slot
     end
     local component = unit_data:read_component(slot)
     if not component then
@@ -122,7 +166,7 @@ local function ammo_snapshot(unit_data, loadout)
     end
     local item = loadout and loadout.item_from_slot and loadout:item_from_slot(slot)
     return "ranged", slot, template, item, Ammo.current_ammo_in_clips(component), Ammo.max_ammo_in_clips(component),
-        Ammo.current_ammo_in_reserve(component), Ammo.max_ammo_in_reserve(component), reloading
+        Ammo.current_ammo_in_reserve(component), Ammo.max_ammo_in_reserve(component), reloading, action_name == "action_wield"
 end
 
 local function below(amount, capacity, threshold)
@@ -155,22 +199,31 @@ local function mag_is_low(amount, capacity, threshold, min_rounds)
 end
 GameplayAlerts.mag_is_low = mag_is_low
 
-function GameplayAlerts.ammo(state, unit_data, mag_threshold, reserve_threshold, loadout, mag_min_rounds)
+function GameplayAlerts.ammo(state, unit_data, mag_threshold, reserve_threshold, loadout, mag_min_rounds, swap_enabled)
     mag_min_rounds = math.max(0, math.floor(tonumber(mag_min_rounds) or 0))
-    local ok, status, slot, template, item, mag, max_mag, reserve, max_reserve, reloading =
-        pcall(ammo_snapshot, unit_data, loadout)
+    local ok, status, slot, template, item, mag, max_mag, reserve, max_reserve, reloading, wielding =
+        pcall(ammo_snapshot, unit_data, loadout, swap_enabled)
+    local event = swap_enabled and state.wield_event
+    if status ~= "switching" then
+        state.wield_event = nil
+    end
     state.equipped, state.reloading = false, false
     if status == "melee" or status == "switching" or status == "luggable" then
-        -- Keep the last ranged baseline through combat and objective-item swaps.
+        -- Keep the last ranged baseline across swaps and slot/action mismatches.
+        if status ~= "switching" then
+            state.wielded_slot = slot
+        end
         state.mag_sample = "stowed: " .. status
         return
     end
-    if not ok or not slot or type(mag) ~= "number" or type(max_mag) ~= "number" or max_mag <= 0
+    if not ok or status ~= "ranged" or not slot or type(mag) ~= "number" or type(max_mag) ~= "number" or max_mag <= 0
         or type(reserve) ~= "number" or type(max_reserve) ~= "number" then
-        if state.mag_pending_until then
+        -- A held item without a magazine (e.g. a grenade) still proves a swap.
+        state.wielded_slot = status == "other" and slot or nil
+        if state.mag_pending then
             state.mag_decision = "pending cancelled: ammo unavailable"
         end
-        state.slot, state.reserve_warning, state.mag_pending_until = nil, nil, nil
+        state.slot, state.reserve_warning, state.mag_pending = nil, nil, nil
         state.reserve_outcome = "unavailable or unsupported weapon"
         state.mag_sample = state.reserve_outcome
         return
@@ -181,13 +234,16 @@ function GameplayAlerts.ammo(state, unit_data, mag_threshold, reserve_threshold,
     local same_mag = same_weapon and max_mag == state.max_mag and mag_threshold == state.mag_threshold
         and mag_min_rounds == state.mag_min_rounds
     local mag_low = mag_is_low(mag, max_mag, mag_threshold, mag_min_rounds)
-    -- A first valid sample after a swap can already include a shot. Only a
-    -- decrease from the same weapon's armed baseline can produce a warning.
+    -- The first valid sample after a swap can already include a shot. Check
+    -- the shot and the draw separately so one can't mask the other.
     local mag_crossing = same_mag and state.mag and mag < state.mag
         and not mag_is_low(state.mag, max_mag, mag_threshold, mag_min_rounds) and mag_low
-    local mag_alert = mag_crossing and not reloading and reserve <= state.reserve
-    if (not same_mag or not mag_low) and state.mag_pending_until then
-        state.mag_pending_until = nil
+    local mag_alert = mag_crossing and not reloading and not wielding and reserve <= state.reserve
+    local previous = event and event.slot == slot and event.previous or state.wielded_slot
+    local drew_weapon = previous and previous ~= slot
+    state.wielded_slot = slot
+    if (not same_mag or not mag_low) and state.mag_pending then
+        state.mag_pending = nil
         state.mag_decision = not same_mag and "pending cancelled: baseline changed" or "pending cancelled: magazine recovered"
     end
     state.mag_low = mag_low
@@ -196,7 +252,8 @@ function GameplayAlerts.ammo(state, unit_data, mag_threshold, reserve_threshold,
     elseif not same_mag then
         state.mag_sample = mag_low and "initial low baseline" or "new baseline"
     elseif mag_crossing and not mag_alert then
-        state.mag_sample = reloading and "crossing suppressed during reload" or "crossing with reserve increase"
+        state.mag_sample = wielding and "drawing weapon" or reloading and "crossing suppressed during reload"
+            or "crossing with reserve increase"
     elseif mag_alert then
         state.mag_sample = "threshold crossed"
     else
@@ -218,7 +275,7 @@ function GameplayAlerts.ammo(state, unit_data, mag_threshold, reserve_threshold,
         and crossed(state.total, total, max_total, reserve_threshold)
     -- Free-transfer reload buffs empty the magazine before refilling it for
     -- free, a temporary dip that isn't spending ammunition.
-    local supply_alert = supply_crossing and not reloading
+    local supply_alert = supply_crossing and not reloading and not wielding
     if not same_supply or not supply_low then
         state.reserve_warning = nil
     end
@@ -227,7 +284,7 @@ function GameplayAlerts.ammo(state, unit_data, mag_threshold, reserve_threshold,
     elseif not same_supply then
         state.reserve_outcome = supply_low and "initial low baseline (silent)" or "baseline"
     elseif supply_crossing and not supply_alert then
-        state.reserve_outcome = "crossing suppressed during reload"
+        state.reserve_outcome = wielding and "drawing weapon" or "crossing suppressed during reload"
     elseif supply_alert then
         state.reserve_outcome = "threshold crossed"
     elseif not supply_low and state.supply_low then
@@ -238,20 +295,20 @@ function GameplayAlerts.ammo(state, unit_data, mag_threshold, reserve_threshold,
     state.slot, state.template, state.item = slot, template, item
     state.mag, state.max_mag, state.mag_threshold, state.mag_min_rounds = mag, max_mag, mag_threshold, mag_min_rounds
     state.reserve, state.max_reserve, state.reserve_threshold = reserve, max_reserve, reserve_threshold
-    -- A reload keeps the last stable total as the baseline (H1, 0.9.2). A shot
+    -- Drawing and reloading keep the last stable total as the baseline. A shot
     -- that crosses in the same sample as the reload starts is then still
     -- compared after the reload ends, while a free-transfer dip that recovers
     -- by then compares above it and stays silent. Ammunition gained during the
     -- reload (a pickup, an on-kill ammo talent) still raises it (0.9.3), so a
     -- shot that takes the refilled total back under the threshold in the
     -- sample the reload ends is a crossing, as it would be without the reload.
-    if not (reloading and same_supply and state.total ~= nil) then
+    if not ((reloading or wielding) and same_supply and state.total ~= nil) then
         state.total = total
     elseif total > state.total then
         state.total = total
     end
     state.max_total = max_total
-    return mag_alert and "live_low_mag" or nil, supply_alert and "live_low_ammo" or nil
+    return mag_alert and "live_low_mag" or nil, supply_alert and "live_low_ammo" or nil, drew_weapon
 end
 
 local Dodge
