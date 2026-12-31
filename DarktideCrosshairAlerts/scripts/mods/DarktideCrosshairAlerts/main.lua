@@ -187,18 +187,20 @@ end
 
 mod:command("dca_preview", mod:localize("preview_command"), preview_command)
 
-mod:command("dca_reserve", mod:localize("reserve_command"), function()
+mod:command("dca_reserve", mod:localize("reserve_command"), function(mode)
     local element = mod.preview_element
     if not mod:get("reserve_diagnostics") then
         mod:echo(mod:localize("reserve_diagnostics_off"))
     elseif element then
-        local snapshot, history = element:reserve_diagnostics()
+        local snapshot, history = element:reserve_diagnostics(mode == "full")
         mod:echo("%s", snapshot)
         if history then
             mod:echo("%s", history)
         end
-    else
+    elseif mode == "full" then
         mod:echo(mod:localize("reserve_no_sample", "n/a", "no active HUD", "none"))
+    else
+        mod:echo(mod:localize("reserve_no_hud"))
     end
 end)
 

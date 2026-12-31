@@ -86,13 +86,21 @@ function mod:echo(message, ...)
     end
 end
 
--- /dca_reserve prints a snapshot line, then a history line when there is one.
+-- Only /dca_reserve full prints the detailed snapshot and any history.
 function mod:reserve_snapshot()
+    self.capture_echo = {}
+    self.reserve_command("full")
+    local lines = self.capture_echo
+    self.capture_echo = nil
+    return lines[1] or "", lines[2]
+end
+
+function mod:check_reserve_summary(expected)
     self.capture_echo = {}
     self.reserve_command()
     local lines = self.capture_echo
     self.capture_echo = nil
-    return lines[1] or "", lines[2]
+    assert(#lines == 1 and lines[1] == expected, table.concat(lines, " / "))
 end
 
 mod.strings = dofile(paths.mod_localization .. ".lua")
@@ -103,6 +111,7 @@ local localization_args = {
     mag_sample = {"shotgun", "slot_secondary", 2, 10, 20, 20, "armed", "none", "new baseline", "no alert yet"},
     mag_no_sample = {20, "no active HUD"},
     reserve_sample = {"slot_secondary", "equipped", 7, 50, 14, 15, 2, 10, 5, 40, "disarmed", "no", 0, "AMMO LOW", "emitted"},
+    reserve_summary = {253, 264, 95.8, "Normal", 25},
     reserve_no_sample = {"n/a", "no active HUD", "none"},
     toughness_sample = {37.5, 150, 25, "25.0%", 25, 50, "armed", 0, "armed", "no alert yet", "off"},
     toughness_no_sample = {"no active HUD"},
@@ -249,6 +258,19 @@ assert(options.alert_color.type == "color" and table.concat(settings.alert_color
 assert(settings.live_task_duration == 5 and settings.live_low_mag_duration == 2.5
     and settings.live_low_ammo_duration == 2.5 and not settings.reserve_diagnostics)
 assert(settings.reserve_threshold == 25 and settings.mag_threshold == 20 and not settings.mag_diagnostics)
+assert(options.live_low_ammo.sub_widgets[2] == options.pickpocket_threshold)
+assert(options.pickpocket_threshold.type == "numeric" and settings.pickpocket_threshold == 0)
+assert(options.pickpocket_threshold.range[1] == 0 and options.pickpocket_threshold.range[2] == 100)
+-- Upgrading from 1.1.2 inherits a custom threshold. Both values persist independently.
+settings.reserve_threshold, settings.pickpocket_threshold = 33, nil
+options = {}
+register_widgets(data.options.widgets, 0)
+assert(settings.reserve_threshold == 33 and settings.pickpocket_threshold == 0)
+settings.pickpocket_threshold = 10
+options = {}
+register_widgets(data.options.widgets, 0)
+assert(settings.reserve_threshold == 33 and settings.pickpocket_threshold == 10)
+settings.reserve_threshold, settings.pickpocket_threshold = 25, 0
 assert(options.live_low_mag.sub_widgets[4] == options.mag_on_swap and options.mag_on_swap.type == "checkbox")
 assert(options.group_appearance.sub_widgets[4] == options.alert_offset_x and options.alert_offset_x.type == "numeric")
 assert(settings.alert_offset_x == 0 and settings.mag_on_swap == false)
@@ -279,8 +301,12 @@ settings.reserve_threshold = 15
 dofile(paths.mod_script .. ".lua")
 mod.mag_command()
 assert(mod.last_echo == mod:localize("mag_diagnostics_off"))
-mod.reserve_command()
-assert(mod.last_echo == mod:localize("reserve_diagnostics_off"))
+mod:check_reserve_summary(mod:localize("reserve_diagnostics_off"))
+assert(mod:reserve_snapshot() == mod:localize("reserve_diagnostics_off"))
+settings.reserve_diagnostics = true
+mod:check_reserve_summary("No active HUD.")
+assert(mod:reserve_snapshot():find("no active HUD", 1, true))
+settings.reserve_diagnostics = false
 mod.toughness_command()
 assert(mod.last_echo == mod:localize("toughness_diagnostics_off"))
 mod.ability_command()
@@ -914,6 +940,134 @@ function mod:test_ammo_timelines(device, map, ammo_components, slot, template)
         wield("slot_secondary", template)
         settings.live_task_duration, settings.live_low_mag_duration, settings.live_low_ammo_duration = 5, 2.5, 2.5
         frame(0)
+    end
+
+    do
+        local saved, capacity, normal = ScriptUnit, slot.max_reserve, settings.reserve_threshold
+        local tier = 1
+        local talents = {buff_template_tier = function(_, name)
+            if name == "broker_passive_low_ammo_regen" then
+                return tier
+            end
+        end}
+        ScriptUnit = {has_extension = function(target, system)
+            if target == unit and system == "talent_system" then
+                return talents
+            end
+        end}
+        -- Reproduce the 3/14 magazine and 250/250 reserve from the in-game report.
+        -- Even with all five history entries populated, only full should print them.
+        local max_mag = slot.max_mag
+        slot.max_mag, slot.max_reserve = 14, 250
+        settings.reserve_threshold, settings.pickpocket_threshold = 25, 0
+        reset()
+        slot.reserve = 250
+        for rounds = 14, 3, -1 do
+            slot.clips[1] = rounds
+            frame((15 - rounds) * 0.2)
+        end
+        self:check_reserve_summary("253/264 (95.8%) | Normal 25%")
+        local detail, history = self:reserve_snapshot()
+        assert(detail:find("mag 3/14 reserve 250/250", 1, true) and history)
+        local _, entries = history:gsub("slot_secondary", "")
+        assert(entries == 5)
+        settings.pickpocket_threshold = 10
+        frame(2.6)
+        self:check_reserve_summary("253/264 (95.8%) | Pickpocket 10%")
+        slot.clips[1], slot.reserve = 14, 52
+        frame(2.8)
+        slot.clips[1] = 13
+        frame(3.0)
+        self:check_reserve_summary("65/264 (24.6%) | Pickpocket 10%")
+        slot.reserve = 14
+        frame(3.2)
+        self:check_reserve_summary("27/264 (10.2%) | Pickpocket 10%")
+        slot.clips[1] = 12
+        frame(3.4, "AMMO LOW")
+        self:check_reserve_summary("26/264 (9.8%) | Pickpocket 10%")
+        wield("slot_primary", melee)
+        frame(3.6)
+        self:check_reserve_summary("Draw a gun with reserve ammo.")
+        assert(self:reserve_snapshot():find("last ranged sample", 1, true))
+        slot.max_reserve, slot.reserve = 0, 0
+        wield("slot_secondary", template)
+        frame(3.8)
+        self:check_reserve_summary("Draw a gun with reserve ammo.")
+        slot.max_mag = max_mag
+        print("PASS: short /dca_reserve and detailed history in " .. settings.alert_display .. " at 253/264 and 26/264")
+
+        slot.max_reserve = 90 -- With the 10-round magazine this makes each round 1%.
+        settings.reserve_threshold, settings.pickpocket_threshold = 25, 10
+        reset()
+        slot.clips[1] = 4
+        frame(0.2) -- 24% with Pickpocket.
+        slot.clips[1], slot.reserve = 10, 0
+        frame(0.4) -- Exactly 10%, even though reserve is empty.
+        slot.clips[1] = 9
+        frame(0.6, "AMMO LOW")
+        local snapshot = self:reserve_snapshot()
+        assert(snapshot:find("Pickpocket", 1, true) and snapshot:find("threshold 10%", 1, true), snapshot)
+        slot.clips[1] = 8
+        frame(3.2) -- Still low, no repeat.
+        wield("slot_primary", melee)
+        frame(3.4)
+        slot.reserve = 18 -- A melee kill restores reserve while the gun is stowed.
+        wield("slot_secondary", template)
+        frame(3.6)
+        slot.clips[1], slot.reserve = 9, 0
+        frame(3.8, "AMMO LOW") -- Refilled and crossed again.
+        tier = nil
+        frame(4.0) -- New baseline on the same unit. Drop the old warning.
+        assert(not self:reserve_snapshot():find("Pickpocket", 1, true))
+
+        reset()
+        slot.clips[1] = 4
+        frame(0.2, "AMMO LOW") -- Without the talent the normal 25% applies.
+        tier = 1
+        frame(0.4)
+        settings.pickpocket_threshold = 0
+        frame(0.6) -- Inheriting the normal threshold while low stays silent.
+        assert(self:reserve_snapshot():find("threshold 25%", 1, true))
+        reset()
+        slot.clips[1] = 4
+        frame(0.2, "AMMO LOW")
+
+        reset()
+        device.interrupted, slot.clips[1] = true, 4
+        frame(0.2, "TASK")
+        assert(self:reserve_snapshot():find("pending yes", 1, true))
+        settings.pickpocket_threshold = 10
+        frame(0.4, "TASK")
+        assert(self:reserve_snapshot():find("pending no", 1, true))
+        frame(5.4) -- Do not replay a queued 25% alert after switching to 10%.
+
+        settings.reserve_diagnostics = false
+        reset()
+        slot.clips[1] = 4
+        frame(0.2)
+        slot.clips[1], slot.reserve = 9, 0
+        frame(0.4, "AMMO LOW") -- Works without diagnostics.
+        settings.live_low_ammo = false
+        reset()
+        slot.clips[1], slot.reserve = 9, 0
+        frame(0.2) -- The separate setting still respects the LOW AMMO toggle.
+        settings.live_low_ammo, settings.reserve_diagnostics = true, true
+
+        settings.mag_on_swap = true
+        reset()
+        slot.clips[1] = 2
+        frame(0.2, "RELOAD")
+        tier = nil
+        frame(0.4, "RELOAD") -- Talent changes leave RELOAD alone.
+        wield("slot_primary", melee)
+        frame(0.6)
+        tier = 1
+        wield("slot_secondary", template)
+        frame(0.8, "RELOAD")
+        assert(settings.reserve_threshold == 25)
+        settings.mag_on_swap, settings.pickpocket_threshold = false, 0
+        ScriptUnit, slot.max_reserve, settings.reserve_threshold = saved, capacity, normal
+        print("PASS: Pickpocket HUD in " .. settings.alert_display .. ": strict total, refill, loadout, queued warning and RELOAD")
     end
 
     settings.mag_diagnostics = true

@@ -92,6 +92,53 @@ local inventory = {wielded_slot = "slot_secondary"}
 local action = {slot_name = "slot_secondary", current_action_name = "none"}
 local components = {inventory = inventory, weapon_action = action, slot_secondary = slot}
 local unit_data = {read_component = function(_, name) return assert(components[name]) end}
+do
+    local saved = ScriptUnit
+    local player, other, calls = {}, {}, 0
+    local tier, queried
+    local talents = {
+        has_talent = function() return true end, -- Selected, even in a mode that disables talents.
+        buff_template_tier = function(_, name)
+            queried = name
+            return tier
+        end,
+    }
+    ScriptUnit = {has_extension = function(target, system)
+        calls = calls + 1
+        if target == player and system == "talent_system" then
+            return talents
+        end
+    end}
+    local function check(target, setting, expected)
+        local threshold, active = Gameplay.low_ammo_threshold(target, 33, setting)
+        assert(threshold == (expected or 33) and active == (expected ~= nil))
+    end
+    check(player, nil)
+    for _, value in ipairs({false, 0, -1, 101, 1.5, "10"}) do
+        check(player, value)
+    end
+    check(nil, 10)
+    assert(calls == 0)
+    check(player, 10)
+    assert(queried == "broker_passive_low_ammo_regen")
+    for _, value in ipairs({false, 0, -1, "1"}) do
+        tier = value
+        check(player, 10)
+    end
+    tier = 1
+    for _, value in ipairs({1, 10, 33, 100}) do
+        check(player, value, value)
+    end
+    check(other, 10)
+    talents.buff_template_tier = nil
+    check(player, 10)
+    ScriptUnit.has_extension = function() error("unit despawned") end
+    check(player, 10)
+    ScriptUnit = nil
+    check(player, 10)
+    ScriptUnit = saved
+    print("PASS: Pickpocket uses the local applied passive, with safe defaults for inactive or missing talents")
+end
 local ammo_state = {}
 local function sample(mag, reserve, expected_mag, expected_reserve, second_clip, threshold)
     slot.clips[1], slot.clips[2], slot.reserve = mag, second_clip or 0, reserve

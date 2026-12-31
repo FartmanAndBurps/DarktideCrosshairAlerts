@@ -451,10 +451,18 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
     local dodge = gameplay.dodge(self._dodge_state, unit, unit_data, weapon_extension, buff_extension, loadout,
         mod:get("live_dodge"))
     local reserve_enabled = mod:get("live_low_ammo")
-    local mag, reserve, drew_weapon
-    if mag_enabled or reserve_enabled or mod:get("reserve_diagnostics") or mod:get("mag_diagnostics") then
+    local track_supply = reserve_enabled or mod:get("reserve_diagnostics")
+    local mag, reserve, drew_weapon, override_changed
+    if mag_enabled or track_supply or mod:get("mag_diagnostics") then
+        local threshold, using_pickpocket = gameplay.low_ammo_threshold(unit, mod:get("reserve_threshold"),
+            track_supply and mod:get("pickpocket_threshold"))
+        local previous_threshold = ammo.reserve_threshold
         mag, reserve, drew_weapon = gameplay.ammo(ammo, unit_data,
-            mod:get("mag_threshold"), mod:get("reserve_threshold"), loadout, mod:get("mag_min_rounds"), swap_enabled)
+            mod:get("mag_threshold"), threshold, loadout, mod:get("mag_min_rounds"), swap_enabled)
+        if ammo.equipped then
+            override_changed = (using_pickpocket or ammo.using_pickpocket) and threshold ~= previous_threshold
+            ammo.using_pickpocket = using_pickpocket
+        end
     else
         ammo.slot, ammo.wielded_slot, ammo.equipped = nil, nil, false
     end
@@ -489,6 +497,7 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
     local live = self._live
     if live and (live.key == "live_low_mag" or live.key == "live_low_ammo") and (not ammo.equipped
         or new_draw
+        or (live.key == "live_low_ammo" and override_changed)
         or live.slot ~= ammo.slot or live.template ~= ammo.template or live.item ~= ammo.item) then
         if live.key == "live_low_ammo" then
             pause_reserve(ammo, live, t, "hidden while ranged weapon is stowed")
@@ -585,7 +594,7 @@ function AlertHud:sample_live(unit, unit_data, t, loadout, toughness_extension, 
     self:record_mag_sample(t)
 end
 
--- Bounded, opt-in history of ammunition supply changes for /dca_reserve.
+-- Bounded, opt-in history of ammunition supply changes for /dca_reserve full.
 function AlertHud:record_supply_sample(t)
     if not mod:get("reserve_diagnostics") then
         self._supply_history = nil
@@ -974,8 +983,18 @@ function AlertHud:mag_diagnostics()
         ammo.mag_low and "disarmed" or "armed", last_alert, sample, decision), recent
 end
 
-function AlertHud:reserve_diagnostics()
+function AlertHud:reserve_diagnostics(full)
     local ammo = self._ammo_state
+    local has_supply = ammo.slot and ammo.max_reserve and ammo.max_reserve > 0
+    if not full then
+        -- Never present a stowed gun's last reading as the current total.
+        if not ammo.equipped or not has_supply then
+            return mod:localize("reserve_draw_weapon")
+        end
+        local source = mod:localize(ammo.using_pickpocket and "reserve_pickpocket" or "reserve_normal")
+        return mod:localize("reserve_summary", ammo.total, ammo.max_total,
+            100 * ammo.total / ammo.max_total, source, ammo.reserve_threshold)
+    end
     local displayed = self._live or self._preview
     local warning = ammo.reserve_warning
     local remaining = warning and warning.pending and math.max(0, warning.valid_until - (self._draw_time or 0)) or 0
@@ -987,10 +1006,14 @@ function AlertHud:reserve_diagnostics()
         history[#history + 1] = string.format("%.1fs: %s", t - entry.at, entry.summary)
     end
     local recent = #history > 0 and table.concat(history, " | ") or nil
-    if not ammo.slot or not ammo.max_reserve or ammo.max_reserve <= 0 then
+    if not has_supply then
         return mod:localize("reserve_no_sample", ammo.slot or "n/a", decision, display), recent
     end
-    return mod:localize("reserve_sample", ammo.slot, ammo.equipped and "equipped" or "last ranged sample",
+    local location = ammo.equipped and "equipped" or "last ranged sample"
+    if ammo.using_pickpocket then
+        location = location .. ", " .. mod:localize("reserve_pickpocket")
+    end
+    return mod:localize("reserve_sample", ammo.slot, location,
         ammo.total, ammo.max_total, 100 * ammo.total / ammo.max_total, ammo.reserve_threshold,
         ammo.mag, ammo.max_mag, ammo.reserve, ammo.max_reserve, ammo.supply_low and "disarmed" or "armed",
         remaining > 0 and "yes" or "no", remaining, display, decision), recent

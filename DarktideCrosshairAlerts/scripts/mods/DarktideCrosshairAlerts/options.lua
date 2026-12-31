@@ -40,6 +40,7 @@ return {
                 } },
                 { setting_id = "live_low_ammo", type = "checkbox", default_value = true, sub_widgets = {
                     { setting_id = "reserve_threshold", type = "numeric", default_value = 25, range = {1, 100} },
+                    { setting_id = "pickpocket_threshold", type = "numeric", default_value = 0, range = {0, 100} },
                     { setting_id = "live_low_ammo_duration", type = "numeric", default_value = 2.5, range = {1, 6}, decimals_number = 1, step_size_value = 0.5 },
                 } },
             } },

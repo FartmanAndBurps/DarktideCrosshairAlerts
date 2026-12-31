@@ -169,6 +169,24 @@ local function ammo_snapshot(unit_data, loadout, allow_wield)
         Ammo.current_ammo_in_reserve(component), Ammo.max_ammo_in_reserve(component), reloading, action_name == "action_wield"
 end
 
+-- Read the applied passive each sample. A loadout can change on the same unit,
+-- and a selected talent can be inactive in modes that disable talents.
+local function pickpocket_tier(unit)
+    local talents = ScriptUnit.has_extension(unit, "talent_system")
+    return talents and talents:buff_template_tier("broker_passive_low_ammo_regen")
+end
+
+function GameplayAlerts.low_ammo_threshold(unit, normal, pickpocket)
+    if type(pickpocket) == "number" and pickpocket >= 1 and pickpocket <= 100 and pickpocket % 1 == 0
+        and unit and type(ScriptUnit) == "table" then
+        local ok, tier = pcall(pickpocket_tier, unit)
+        if ok and type(tier) == "number" and tier > 0 then
+            return pickpocket, true
+        end
+    end
+    return normal, false
+end
+
 local function below(amount, capacity, threshold)
     return amount * 100 < capacity * threshold
 end
